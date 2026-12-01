@@ -465,6 +465,16 @@
       </div>
       <div class="panel"><h2>Аналитика</h2><div id="artist-analytics" class="metrics-grid"></div></div>
       <div class="panel"><h2>Мои объявления</h2><div id="artist-board" class="table-list"></div></div>
+      <div class="panel">
+        <div class="section-head">
+          <div>
+            <h2>Уведомления</h2>
+            <p class="muted">Новые заявки, ответы заказчиков и изменения по сделкам.</p>
+          </div>
+          <button id="artist-notifications-read" class="ghost-btn" type="button" hidden>Отметить прочитанными</button>
+        </div>
+        <div id="artist-notifications" class="table-list"></div>
+      </div>
       <div class="split">
         <div class="panel" id="artist-release-hub" data-scene="release">
           <div class="section-head">
@@ -1121,6 +1131,19 @@
         return '<article class="activity-item"><div class="activity-meta"><strong>' + escapeHtml(item.title) + '</strong><span class="ops-chip">' + escapeHtml(item.meta || "Обновление") + '</span></div><p>' + escapeHtml(item.text) + '</p></article>';
       }).join("") : '<div class="empty">Когда появятся лиды, релизы и выплаты, здесь будет собираться живая лента действий.</div>';
     }
+    function renderArtistNotifications(artist) {
+      const box = byId("artist-notifications");
+      const readBtn = byId("artist-notifications-read");
+      if (!box) return;
+      let items = [];
+      try { items = MarketplaceStore.getNotificationsForOwner("artist", artist.id); } catch (error) { items = []; }
+      const unread = items.filter(function (item) { return !item.read; }).length;
+      readBtn.hidden = unread === 0;
+      box.innerHTML = items.length ? items.map(function (item) {
+        return '<div class="detail-box" style="' + (item.read ? "" : "border-left:3px solid #c9a86a;") + '"><strong>' + escapeHtml(item.message) + '</strong><div class="muted">' + (item.createdAt || "").slice(0, 16).replace("T", " ") + '</div></div>';
+      }).join("") : '<div class="empty">Пока нет уведомлений. Новые заявки появятся здесь.</div>';
+    }
+
     function renderLeads(artist) {
       const leads = MarketplaceStore.getLeadsForArtist(artist.id);
       byId("artist-leads").innerHTML = leads.length ? leads.map(function (lead) { return '<div class="detail-box"><strong>' + escapeHtml(lead.customerName) + '</strong><div class="muted">' + escapeHtml(lead.eventType) + ' · ' + escapeHtml(lead.city) + '</div><div style="margin-top:8px;">' + escapeHtml(lead.requirements || "") + '</div><div class="inline-actions" style="margin-top:12px;"><button class="primary-btn" type="button" onclick="sendQuote(\'' + lead.id + '\')">Отправить предложение</button><button class="ghost-btn" type="button" onclick="respondLead(\'' + lead.id + '\')">Быстрый ответ</button></div></div>'; }).join("") : '<div class="empty">Пока нет входящих сервисных запросов.</div>';
@@ -1416,9 +1439,20 @@
       fillArtistForm(artist, profile);
       renderLeads(artist);
       renderQuotes(artist);
+      renderArtistNotifications(artist);
       renderChats(artist);
       renderAnalytics(profile);
       renderBoard(artist);
+      renderArtistNotifications(artist);
+      if (!byId("artist-notifications-read").dataset.bound) {
+        byId("artist-notifications-read").dataset.bound = "1";
+        byId("artist-notifications-read").addEventListener("click", function () {
+          const current = MarketplaceStore.getCurrentArtist();
+          if (!current) return;
+          MarketplaceStore.markNotificationsRead("artist", current.id);
+          renderArtistNotifications(current);
+        });
+      }
       renderArtistReleases(artist);
       renderArtistReleaseTimeline(artist);
       renderArtistFinance(artist);

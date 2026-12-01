@@ -935,7 +935,7 @@
         return '<span class="skill">' + escapeHtml(labels[item.id] || item.id) + '</span>';
       }).join("") || '<span class="muted">не настроены</span>';
     }
-    renderAuthStatus(););
+    renderAuthStatus();
     byId("royalty-form").addEventListener("submit", function (event) {
       event.preventDefault();
       const payload = Object.fromEntries(new FormData(event.target).entries());

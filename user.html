@@ -227,6 +227,17 @@
           </div>
           <div id="user-board" class="table-list"></div>
         </div>
+
+        <div class="panel">
+          <div class="section-head">
+            <div>
+              <h2>Уведомления</h2>
+              <p class="muted">Статусы заявок, предложения исполнителей и сделки.</p>
+            </div>
+            <button id="user-notifications-read" class="ghost-btn" type="button" hidden>Отметить прочитанными</button>
+          </div>
+          <div id="user-notifications" class="table-list"></div>
+        </div>
       </section>
     </div>
   </main>
@@ -418,14 +429,36 @@
       }
       return raw;
     }
+    function renderUserNotifications(user) {
+      const box = byId("user-notifications");
+      const readBtn = byId("user-notifications-read");
+      if (!box) return;
+      let items = [];
+      try { items = MarketplaceStore.getNotificationsForOwner("user", user.id); } catch (error) { items = []; }
+      const unread = items.filter(function (item) { return !item.read; }).length;
+      readBtn.hidden = unread === 0;
+      box.innerHTML = items.length ? items.map(function (item) {
+        return '<div class="detail-box" style="' + (item.read ? "" : "border-left:3px solid #c9a86a;") + '"><strong>' + escapeHtml(item.message) + '</strong><div class="muted">' + (item.createdAt || "").slice(0, 16).replace("T", " ") + '</div></div>';
+      }).join("") : '<div class="empty">Пока нет уведомлений. Они появятся, когда вы отправите заявку или исполнитель ответит.</div>';
+    }
+
     function renderCabinet() {
       const user = MarketplaceStore.getCurrentUser();
       byId("auth-view").style.display = user ? "none" : "grid";
       byId("cabinet-view").style.display = user ? "grid" : "none";
       if (!user) return;
       byId("user-summary").textContent = user.name + " · " + formatCabinetIdentity(user.email, "Клиент") + " · " + (user.city || "город не указан");
-      renderKpis(user); renderLeads(user); renderQuotes(user); renderFavorites(user); renderDeals(user); renderBoard(user);
+      renderKpis(user); renderLeads(user); renderQuotes(user); renderFavorites(user); renderDeals(user); renderBoard(user); renderUserNotifications(user);
       byId("chat-box").innerHTML = '<div class="empty">Выберите кейс слева, чтобы открыть чат и продолжить согласование.</div>';
+      if (!byId("user-notifications-read").dataset.bound) {
+        byId("user-notifications-read").dataset.bound = "1";
+        byId("user-notifications-read").addEventListener("click", function () {
+          const current = MarketplaceStore.getCurrentUser();
+          if (!current) return;
+          MarketplaceStore.markNotificationsRead("user", current.id);
+          renderUserNotifications(current);
+        });
+      }
       maybeOpenDealFromUrl();
     }
   </script>
