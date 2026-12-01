@@ -3,6 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="DJ для мероприятий Palanart: каталог диджеев с ценами, портфолио и отзывами.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Palanart">
+  <meta property="og:title" content="DJ | Palanart">
+  <meta property="og:description" content="DJ для мероприятий Palanart: каталог диджеев с ценами, портфолио и отзывами.">
+  <meta property="og:url" content="https://palanart.ru/dj.html">
+  <meta property="og:locale" content="ru_RU">
+  <link rel="canonical" href="https://palanart.ru/dj.html">
   <title>DJ | Palanart</title>
   <link rel="stylesheet" href="marketplace.css">
 </head>
@@ -23,6 +31,7 @@
     <div id="cards" class="cards-grid"></div>
   </main>
   <script src="marketplace-core.js"></script>
+  <script src="site-common.js?v=20261201a"></script>
   <script src="category-template.js"></script>
   <script>
     (function () { const key="palan_theme_mode"; const saved=localStorage.getItem(key)||"dark"; document.body.setAttribute("data-theme",saved); const button=document.getElementById("theme-toggle"); function sync(){button.textContent=(document.body.getAttribute("data-theme")||"dark")==="dark"?"Светлая тема":"Тёмная тема";} button.addEventListener("click",function(){const next=(document.body.getAttribute("data-theme")||"dark")==="dark"?"light":"dark"; document.body.setAttribute("data-theme",next); localStorage.setItem(key,next); sync();}); sync(); })();

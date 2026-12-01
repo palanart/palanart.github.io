@@ -3,17 +3,23 @@
   const LEGACY_DB_KEYS = ["palan_marketplace_db_v2"];
   const SESSION_KEY = "palan_marketplace_session_v3";
 
+  // Категории по утверждённому списку проекта (ТЗ, блок IV) + существующие категории,
+  // которые уже используются в опубликованных карточках (согласованные условия сохраняются).
   const CATEGORY_OPTIONS = [
     { id: "host", label: "Ведущие", group: "Сцена и шоу" },
     { id: "dj", label: "DJ", group: "Сцена и шоу" },
     { id: "musician", label: "Музыканты", group: "Сцена и шоу" },
+    { id: "singer", label: "Певцы", group: "Сцена и шоу" },
     { id: "band", label: "Группы", group: "Сцена и шоу" },
+    { id: "dance", label: "Танцевальные коллективы", group: "Сцена и шоу" },
+    { id: "performer", label: "Артисты", group: "Сцена и шоу" },
     { id: "animator", label: "Аниматоры", group: "Детские и family" },
     { id: "photographer", label: "Фотографы", group: "Продакшн" },
     { id: "videographer", label: "Видеографы", group: "Продакшн" },
     { id: "decorator", label: "Декораторы", group: "Декор и продюсирование" },
-    { id: "planner", label: "Организаторы", group: "Декор и продюсирование" },
-    { id: "catering", label: "Кейтеринг", group: "Сервис" }
+    { id: "planner", label: "Организаторы мероприятий", group: "Декор и продюсирование" },
+    { id: "catering", label: "Кейтеринг", group: "Сервис" },
+    { id: "other", label: "Другие специалисты праздничной индустрии", group: "Сервис" }
   ];
 
   const CITY_OPTIONS = [
@@ -52,7 +58,7 @@
     "Тюмень"
   ];
 
-  function mergeCityOptions(savedCities) {
+  function mergeCityOptions(savedCities, hiddenCities) {
     const seen = {};
     const result = [];
     function add(city) {
@@ -62,8 +68,12 @@
       seen[key] = true;
       result.push(value);
     }
-    CITY_OPTIONS.forEach(add);
-    (Array.isArray(savedCities) ? savedCities : []).forEach(add);
+    const hidden = {};
+    (Array.isArray(hiddenCities) ? hiddenCities : []).forEach(function (city) {
+      hidden[String(city || "").trim().toLowerCase()] = true;
+    });
+    CITY_OPTIONS.forEach(function (city) { if (!hidden[city.toLowerCase()]) add(city); });
+    (Array.isArray(savedCities) ? savedCities : []).forEach(function (city) { if (!hidden[String(city || "").trim().toLowerCase()]) add(city); });
     return result;
   }
 
@@ -72,7 +82,7 @@
     return Object.assign({ categories: CATEGORY_OPTIONS, plans: PLAN_OPTIONS }, source, {
       categories: Array.isArray(source.categories) && source.categories.length ? source.categories : CATEGORY_OPTIONS,
       plans: Array.isArray(source.plans) && source.plans.length ? source.plans : PLAN_OPTIONS,
-      cities: mergeCityOptions(source.cities)
+      cities: mergeCityOptions(source.cities, source.hiddenCities)
     });
   }
 
@@ -548,6 +558,9 @@
         parsed.studioBookings = Array.isArray(parsed.studioBookings) ? parsed.studioBookings : [];
         parsed.apiConnections = Array.isArray(parsed.apiConnections) ? parsed.apiConnections : [];
         parsed.notifications = Array.isArray(parsed.notifications) ? parsed.notifications : [];
+        parsed.ads = Array.isArray(parsed.ads) ? parsed.ads : [];
+        parsed.complaints = Array.isArray(parsed.complaints) ? parsed.complaints : [];
+        parsed.adminActions = Array.isArray(parsed.adminActions) ? parsed.adminActions : [];
         localStorage.setItem(DB_KEY, JSON.stringify(parsed));
         return parsed;
       } catch (error) {}
@@ -563,6 +576,15 @@
     data.meta.schemaVersion = 6;
     data.dictionaries = normalizeDictionaries(data.dictionaries);
     localStorage.setItem(DB_KEY, JSON.stringify(data));
+    scheduleCloudSync("profiles");
+    scheduleCloudSync("leads");
+    scheduleCloudSync("quotes");
+    scheduleCloudSync("deals");
+    scheduleCloudSync("reviews");
+    scheduleCloudSync("boardPosts");
+    scheduleCloudSync("ads");
+    scheduleCloudSync("complaints");
+    scheduleCloudSync("notifications");
     return data;
   }
 
@@ -610,7 +632,7 @@
   function isOwnerAdminOrigin() {
     if (typeof location === "undefined") return true;
     const host = String(location.hostname || "").toLowerCase();
-    return !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "palanart.github.io";
+    return !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "palanart.github.io" || host === "palanart.ru" || host === "www.palanart.ru";
   }
 
   function getCurrentPartner() {
@@ -635,7 +657,7 @@
     return { ok: false, message: "Войдите через защищённый сервис на странице artist.html. Старые данные сохранены." };
   }
 
-  function loginAdmin(email, password) {
+  async function loginAdmin(email, password) {
     if (!isOwnerAdminOrigin()) {
       return { ok: false, message: "Админка доступна только владельцу в закрытой локальной сборке." };
     }
@@ -643,15 +665,26 @@
       return String(item.email || "").trim().toLowerCase() !== "admin@palan.market";
     });
     if (!admins.length) return { ok: false, message: "Админ-доступ ещё не создан. Сначала настройте кабинет владельца." };
+    const emailValue = (email || "").trim().toLowerCase();
     const admin = admins.find(function (item) {
-      return item.email === (email || "").trim().toLowerCase() && item.password === password;
+      return item.email === emailValue;
     });
     if (!admin) return { ok: false, message: "Неверный логин администратора." };
+    const passwordOk = await verifyAdminPassword(admin, password);
+    if (!passwordOk) return { ok: false, message: "Неверный пароль администратора." };
+    // Миграция: после успешного входа пароль хранится только в виде SHA-256 хэша.
+    if (!admin.passwordHash) {
+      admin.passwordHash = await hashAdminPassword(admin.email, password);
+      delete admin.password;
+      const db = getDb();
+      saveDb(db);
+    }
     setSession({ type: "admin", id: admin.id });
+    logAdminAction("admin.login", { email: admin.email });
     return { ok: true, admin: admin };
   }
 
-  function createOwnerAdmin(payload) {
+  async function createOwnerAdmin(payload) {
     if (!isOwnerAdminOrigin()) {
       return { ok: false, message: "Создание админ-доступа доступно только в закрытой локальной сборке владельца." };
     }
@@ -669,13 +702,14 @@
     const admin = {
       id: "admin-owner",
       email: email,
-      password: password,
+      passwordHash: await hashAdminPassword(email, password),
       name: name,
       createdAt: new Date().toISOString()
     };
     db.admins.push(admin);
     saveDb(db);
     setSession({ type: "admin", id: admin.id });
+    logAdminAction("admin.create", { email: email });
     return { ok: true, admin: admin };
   }
 
@@ -1684,11 +1718,15 @@
       seen[key] = true;
       result.push(value);
     }
+    const hiddenSet = {};
+    (Array.isArray(db.dictionaries && db.dictionaries.hiddenCities) ? db.dictionaries.hiddenCities : []).forEach(function (city) {
+      hiddenSet[String(city || "").trim().toLowerCase()] = true;
+    });
     (getDictionaries().cities || CITY_OPTIONS).forEach(addCity);
-    (db.profiles || []).forEach(function (profile) { addCity(profile.city); });
-    (db.leads || []).forEach(function (lead) { addCity(lead.city); });
-    (db.boardPosts || []).forEach(function (post) { addCity(post.city); });
-    return result;
+    (db.profiles || []).forEach(function (profile) { if (!hiddenSet[String(profile.city || "").toLowerCase()]) addCity(profile.city); });
+    (db.leads || []).forEach(function (lead) { if (!hiddenSet[String(lead.city || "").toLowerCase()]) addCity(lead.city); });
+    (db.boardPosts || []).forEach(function (post) { if (!hiddenSet[String(post.city || "").toLowerCase()]) addCity(post.city); });
+    return result.filter(function (city) { return !hiddenSet[city.toLowerCase()]; });
   }
 
   function getOrdersForArtist(artistId) {
@@ -1723,6 +1761,469 @@
     localStorage.setItem(DB_KEY, JSON.stringify(fresh));
     clearSession();
     return clone(fresh);
+  }
+
+  // ==================== УВЕДОМЛЕНИЯ (внутри платформы) ====================
+
+  function notify(targetType, targetId, message, meta) {
+    const db = getDb();
+    if (!Array.isArray(db.notifications)) db.notifications = [];
+    const item = {
+      id: newId("ntf"),
+      targetType: targetType || "user",
+      targetId: targetId || null,
+      message: String(message || "").slice(0, 500),
+      meta: meta || {},
+      read: false,
+      createdAt: new Date().toISOString()
+    };
+    db.notifications.unshift(item);
+    if (db.notifications.length > 500) db.notifications = db.notifications.slice(0, 500);
+    saveDb(db);
+    return item;
+  }
+
+  function getNotificationsForOwner(ownerType, ownerId) {
+    const db = getDb();
+    return (db.notifications || []).filter(function (item) {
+      return item.targetType === ownerType && item.targetId === ownerId;
+    });
+  }
+
+  function getUnreadNotificationCount(ownerType, ownerId) {
+    return getNotificationsForOwner(ownerType, ownerId).filter(function (item) { return !item.read; }).length;
+  }
+
+  function markNotificationsRead(ownerType, ownerId) {
+    const db = getDb();
+    let changed = false;
+    (db.notifications || []).forEach(function (item) {
+      if (item.targetType === ownerType && item.targetId === ownerId && !item.read) {
+        item.read = true;
+        changed = true;
+      }
+    });
+    if (changed) saveDb(db);
+    return changed;
+  }
+
+  // ==================== РЕКЛАМА И БАННЕРЫ ====================
+  // Слоты: hero (главная), catalog (каталог), profile (карточка исполнителя), board (доска объявлений).
+  // Пустые слоты не рендерятся — место просто не занимает.
+
+  var AD_SLOTS = [
+    { id: "hero", label: "Главная страница (баннер)" },
+    { id: "catalog", label: "Каталог исполнителей" },
+    { id: "profile", label: "Карточка исполнителя" },
+    { id: "board", label: "Доска объявлений" }
+  ];
+
+  function createAd(payload) {
+    const db = getDb();
+    if (!Array.isArray(db.ads)) db.ads = [];
+    const title = String(payload.title || "").trim();
+    if (!title) return { ok: false, message: "Укажите название объявления." };
+    const now = new Date();
+    const ad = {
+      id: newId("ad"),
+      title: title,
+      text: String(payload.text || "").trim().slice(0, 1000),
+      slot: AD_SLOTS.some(function (slot) { return slot.id === payload.slot; }) ? payload.slot : "hero",
+      city: String(payload.city || "").trim(),
+      imageUrl: String(payload.imageUrl || "").trim(),
+      linkUrl: String(payload.linkUrl || "").trim(),
+      startDate: payload.startDate || now.toISOString().slice(0, 10),
+      endDate: payload.endDate || "",
+      status: payload.status || "active",
+      views: 0,
+      clicks: 0,
+      createdAt: now.toISOString(),
+      createdBy: payload.createdBy || "admin"
+    };
+    db.ads.unshift(ad);
+    saveDb(db);
+    logAdminAction("ad.create", { adId: ad.id, title: ad.title, slot: ad.slot });
+    return { ok: true, ad: ad };
+  }
+
+  function updateAd(id, patch) {
+    const db = getDb();
+    const ad = (db.ads || []).find(function (item) { return item.id === id; });
+    if (!ad) return { ok: false, message: "Объявление не найдено." };
+    ["title", "text", "slot", "city", "imageUrl", "linkUrl", "startDate", "endDate", "status"].forEach(function (key) {
+      if (patch[key] !== undefined) ad[key] = String(patch[key]).trim();
+    });
+    saveDb(db);
+    logAdminAction("ad.update", { adId: id });
+    return { ok: true, ad: ad };
+  }
+
+  function deleteAd(id) {
+    const db = getDb();
+    const before = (db.ads || []).length;
+    db.ads = (db.ads || []).filter(function (item) { return item.id !== id; });
+    if (db.ads.length !== before) {
+      saveDb(db);
+      logAdminAction("ad.delete", { adId: id });
+    }
+    return { ok: true };
+  }
+
+  function getAds(filter) {
+    const db = getDb();
+    let list = (db.ads || []).slice();
+    if (filter && filter.slot) list = list.filter(function (item) { return item.slot === filter.slot; });
+    if (filter && filter.status) list = list.filter(function (item) { return item.status === filter.status; });
+    return list;
+  }
+
+  function getActiveAds(slot) {
+    const today = new Date().toISOString().slice(0, 10);
+    return (getDb().ads || []).filter(function (item) {
+      if (item.slot !== slot || item.status !== "active") return false;
+      if (item.startDate && item.startDate > today) return false;
+      if (item.endDate && item.endDate < today) return false;
+      return true;
+    });
+  }
+
+  function trackAdEvent(adId, kind) {
+    const db = getDb();
+    const ad = (db.ads || []).find(function (item) { return item.id === adId; });
+    if (!ad) return;
+    if (kind === "click") ad.clicks = Number(ad.clicks || 0) + 1;
+    else ad.views = Number(ad.views || 0) + 1;
+    saveDb(db);
+  }
+
+  // ==================== ЖАЛОБЫ И ТЕХНИЧЕСКИЕ ОБРАЩЕНИЯ ====================
+
+  function createComplaint(payload) {
+    const db = getDb();
+    if (!Array.isArray(db.complaints)) db.complaints = [];
+    const subject = String(payload.subject || "").trim();
+    const text = String(payload.text || "").trim();
+    if (!subject || !text) return { ok: false, message: "Заполните тему и описание обращения." };
+    const item = {
+      id: newId("cmp"),
+      type: payload.type || "error",
+      subject: subject.slice(0, 200),
+      text: text.slice(0, 3000),
+      contact: String(payload.contact || "").trim().slice(0, 200),
+      page: String(payload.page || "").slice(0, 300),
+      status: "new",
+      reply: "",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    db.complaints.unshift(item);
+    saveDb(db);
+    notify("admin", "all", "Новое обращение: " + item.subject, { complaintId: item.id });
+    return { ok: true, complaint: item };
+  }
+
+  function getComplaints(status) {
+    const list = (getDb().complaints || []).slice();
+    return status ? list.filter(function (item) { return item.status === status; }) : list;
+  }
+
+  function updateComplaintStatus(id, status, reply) {
+    const db = getDb();
+    const item = (db.complaints || []).find(function (entry) { return entry.id === id; });
+    if (!item) return { ok: false, message: "Обращение не найдено." };
+    item.status = status;
+    if (reply !== undefined) item.reply = String(reply).trim();
+    item.updatedAt = new Date().toISOString();
+    saveDb(db);
+    logAdminAction("complaint.update", { complaintId: id, status: status });
+    return { ok: true, complaint: item };
+  }
+
+  // ==================== ЖУРНАЛ АДМИНИСТРАТИВНЫХ ДЕЙСТВИЙ ====================
+
+  function logAdminAction(action, details) {
+    const db = getDb();
+    if (!Array.isArray(db.adminActions)) db.adminActions = [];
+    const admin = getCurrentAdmin();
+    db.adminActions.unshift({
+      id: newId("adm"),
+      action: String(action || "").slice(0, 100),
+      details: details || {},
+      adminEmail: admin ? admin.email : "system",
+      createdAt: new Date().toISOString()
+    });
+    if (db.adminActions.length > 1000) db.adminActions = db.adminActions.slice(0, 1000);
+    saveDb(db);
+  }
+
+  function getAdminActions() {
+    return (getDb().adminActions || []).slice();
+  }
+
+  // ==================== БЛОКИРОВКА АККАУНТОВ ====================
+
+  function setAccountBlocked(accountType, accountId, blocked) {
+    const db = getDb();
+    const key = accountType === "artist" ? "artists" : (accountType === "partner" ? "partners" : "users");
+    const account = (db[key] || []).find(function (item) { return item.id === accountId; });
+    if (!account) return { ok: false, message: "Аккаунт не найден." };
+    account.blocked = Boolean(blocked);
+    account.blockedAt = blocked ? new Date().toISOString() : null;
+    saveDb(db);
+    logAdminAction(blocked ? "user.block" : "user.unblock", { type: accountType, id: accountId });
+    return { ok: true, account: account };
+  }
+
+  // ==================== УПРАВЛЕНИЕ СЛОВАРЯМИ (ГОРОДА, КАТЕГОРИИ) ====================
+
+  function addCity(city) {
+    const name = String(city || "").trim();
+    if (!name) return { ok: false, message: "Укажите название города." };
+    const db = getDb();
+    const cities = db.dictionaries.cities || [];
+    if (cities.some(function (item) { return item.toLowerCase() === name.toLowerCase(); })) {
+      return { ok: false, message: "Город уже есть в списке." };
+    }
+    cities.push(name);
+    saveDb(db);
+    logAdminAction("city.add", { city: name });
+    return { ok: true, cities: getCities() };
+  }
+
+  function removeCity(city) {
+    const name = String(city || "").trim();
+    const key = name.toLowerCase();
+    const db = getDb();
+    const before = (db.dictionaries.cities || []).length;
+    db.dictionaries.cities = (db.dictionaries.cities || []).filter(function (item) { return String(item).toLowerCase() !== key; });
+    // Город из списка по умолчанию скрываем через hiddenCities,
+    // чтобы mergeCityOptions не возвращал его обратно.
+    if (!Array.isArray(db.dictionaries.hiddenCities)) db.dictionaries.hiddenCities = [];
+    if (CITY_OPTIONS.indexOf(name) !== -1 && !db.dictionaries.hiddenCities.some(function (item) { return String(item).toLowerCase() === key; })) {
+      db.dictionaries.hiddenCities.push(name);
+    }
+    db.dictionaries.hiddenCities = db.dictionaries.hiddenCities.filter(function (item) { return String(item).trim() !== ""; });
+    if ((db.dictionaries.cities || []).length !== before || CITY_OPTIONS.indexOf(name) !== -1) {
+      saveDb(db);
+      logAdminAction("city.remove", { city: name });
+    }
+    return { ok: true, cities: getCities() };
+  }
+
+  function addCategory(categoryId, label, group) {
+    const id = String(categoryId || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    const name = String(label || "").trim();
+    if (!id || !name) return { ok: false, message: "Укажите идентификатор и название категории." };
+    const db = getDb();
+    const list = db.dictionaries.categories || [];
+    if (list.some(function (item) { return item.id === id; })) return { ok: false, message: "Категория с таким id уже существует." };
+    list.push({ id: id, label: name, group: String(group || "Сервис") });
+    saveDb(db);
+    logAdminAction("category.add", { id: id, label: name });
+    return { ok: true };
+  }
+
+  function updateCategory(categoryId, patch) {
+    const db = getDb();
+    const list = db.dictionaries.categories || [];
+    const item = list.find(function (entry) { return entry.id === categoryId; });
+    if (!item) return { ok: false, message: "Категория не найдена." };
+    if (patch.label) item.label = String(patch.label).trim();
+    if (patch.group) item.group = String(patch.group).trim();
+    saveDb(db);
+    logAdminAction("category.update", { id: categoryId });
+    return { ok: true };
+  }
+
+  function removeCategory(categoryId) {
+    const db = getDb();
+    const before = (db.dictionaries.categories || []).length;
+    db.dictionaries.categories = (db.dictionaries.categories || []).filter(function (item) { return item.id !== categoryId; });
+    if ((db.dictionaries.categories || []).length !== before) {
+      saveDb(db);
+      logAdminAction("category.remove", { id: categoryId });
+    }
+    return { ok: true };
+  }
+
+  // ==================== ХЭШИРОВАНИЕ ПАРОЛЕЙ АДМИНА (SHA-256) ====================
+
+  function sha256Hex(input) {
+    const enc = new TextEncoder().encode(String(input));
+    return crypto.subtle.digest("SHA-256", enc).then(function (buffer) {
+      return Array.prototype.map.call(new Uint8Array(buffer), function (byte) {
+        return byte.toString(16).padStart(2, "0");
+      }).join("");
+    });
+  }
+
+  async function hashAdminPassword(email, password) {
+    const salt = String(email || "").trim().toLowerCase() + "::palanart";
+    return sha256Hex(salt + "::" + String(password || ""));
+  }
+
+  async function verifyAdminPassword(admin, password) {
+    if (admin.passwordHash) {
+      const candidate = await hashAdminPassword(admin.email, password);
+      return candidate === admin.passwordHash;
+    }
+    // Миграция: старые записи с паролем в открытом виде.
+    return admin.password === password;
+  }
+
+  // ==================== SYNC С SUPABASE (облако) ====================
+  // localStorage остаётся основным хранилищем текущей сессии.
+  // Если таблицы Supabase созданы (supabase/schema.sql), данные дублируются в облако:
+  // заявка клиента видна исполнителю на другом устройстве, админке доступны общие данные.
+  // Если таблиц ещё нет (PGRST205) — sync тихо отключается до запуска схемы владельцем.
+
+  var CLOUD_STATE = { ready: null, enabled: false, lastError: "" };
+  var CLOUD_SYNC_DEBOUNCE = null;
+  var CLOUD_TABLES = {
+    profiles: "profiles",
+    leads: "leads",
+    quotes: "quotes",
+    deals: "deals",
+    reviews: "reviews",
+    boardPosts: "board_posts",
+    ads: "ads",
+    complaints: "complaints",
+    notifications: "notifications"
+  };
+
+  function cloudConfig() {
+    try {
+      const cfg = window.PalanartAuthConfig || {};
+      return { url: cfg.supabaseUrl, key: cfg.supabaseAnonKey };
+    } catch (error) {
+      return { url: "", key: "" };
+    }
+  }
+
+  function cloudAuthHeaders() {
+    const cfg = cloudConfig();
+    const headers = { "apikey": cfg.key, "Content-Type": "application/json" };
+    try {
+      const raw = localStorage.getItem("sb-oimwiyncaxffcijqtmzf-auth-token");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const token = parsed && parsed.session && parsed.session.access_token;
+        if (token) headers.Authorization = "Bearer " + token;
+      }
+    } catch (error) { /* анонимный доступ */ }
+    return headers;
+  }
+
+  async function cloudFetch(path, init) {
+    const cfg = cloudConfig();
+    if (!cfg.url || !cfg.key) return { ok: false, status: 0, body: null };
+    try {
+      const response = await fetch(cfg.url + "/rest/v1/" + path, Object.assign({
+        method: "GET",
+        headers: cloudAuthHeaders()
+      }, init || {}));
+      let body = null;
+      try { body = await response.json(); } catch (parseError) { body = null; }
+      return { ok: response.ok, status: response.status, body: body };
+    } catch (networkError) {
+      return { ok: false, status: 0, body: null };
+    }
+  }
+
+  function cloudRowFor(item) {
+    const row = Object.assign({}, item);
+    row.updated_at = row.updatedAt || row.createdAt || new Date().toISOString();
+    return row;
+  }
+
+  async function syncCollectionToCloud(collectionKey) {
+    if (!CLOUD_STATE.enabled) return;
+    const table = CLOUD_TABLES[collectionKey];
+    if (!table) return;
+    const db = getDb();
+    const rows = Array.isArray(db[collectionKey]) ? db[collectionKey] : [];
+    if (!rows.length) return;
+    const payload = rows.map(cloudRowFor);
+    const result = await cloudFetch(table + "?on_conflict=id", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+    if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
+      CLOUD_STATE.enabled = false;
+      CLOUD_STATE.lastError = "table-missing:" + table;
+    }
+  }
+
+  function scheduleCloudSync(collectionKey) {
+    if (!CLOUD_TABLES[collectionKey]) return;
+    if (CLOUD_STATE.ready === false) return;
+    if (CLOUD_SYNC_DEBOUNCE) clearTimeout(CLOUD_SYNC_DEBOUNCE);
+    CLOUD_SYNC_DEBOUNCE = setTimeout(function () {
+      syncCollectionToCloud(collectionKey).catch(function () {});
+    }, 1500);
+  }
+
+  async function pullCollectionFromCloud(collectionKey) {
+    if (!CLOUD_STATE.enabled) return null;
+    const table = CLOUD_TABLES[collectionKey];
+    if (!table) return null;
+    const result = await cloudFetch(table + "?select=*&limit=1000");
+    if (!result.ok) return null;
+    return Array.isArray(result.body) ? result.body : null;
+  }
+
+  function mergeCloudRows(db, collectionKey, rows) {
+    if (!rows || !rows.length) return false;
+    const local = db[collectionKey];
+    if (!Array.isArray(local)) return false;
+    let changed = false;
+    rows.forEach(function (row) {
+      if (!row || !row.id) return;
+      const index = local.findIndex(function (item) { return item.id === row.id; });
+      const remoteTime = new Date(row.updated_at || row.createdAt || 0).getTime();
+      if (index === -1) {
+        local.push(row);
+        changed = true;
+      } else {
+        const localTime = new Date(local[index].updatedAt || local[index].createdAt || 0).getTime();
+        if (remoteTime > localTime) {
+          local[index] = row;
+          changed = true;
+        }
+      }
+    });
+    return changed;
+  }
+
+  async function initCloudSync() {
+    const cfg = cloudConfig();
+    if (!cfg.url || !cfg.key) {
+      CLOUD_STATE.ready = false;
+      CLOUD_STATE.enabled = false;
+      return CLOUD_STATE;
+    }
+    CLOUD_STATE.ready = true;
+    CLOUD_STATE.enabled = true;
+    const probe = await cloudFetch("profiles?select=id&limit=1");
+    if (probe.status === 404 || (probe.body && probe.body.code === "PGRST205")) {
+      CLOUD_STATE.enabled = false;
+      CLOUD_STATE.lastError = "tables-missing";
+      return CLOUD_STATE;
+    }
+    if (probe.ok) {
+      Object.keys(CLOUD_TABLES).forEach(function (collectionKey) {
+        pullCollectionFromCloud(collectionKey).then(function (rows) {
+          if (rows && mergeCloudRows(getDb(), collectionKey, rows)) {
+            saveDb(getDb());
+          }
+        }).catch(function () {});
+      });
+    }
+    return CLOUD_STATE;
+  }
+
+  function getCloudState() {
+    return Object.assign({}, CLOUD_STATE, { configured: Boolean(cloudConfig().url) });
   }
 
   window.MarketplaceStore = {
@@ -1822,7 +2323,47 @@
     getStudioBookingsForCustomer: getStudioBookingsForCustomer,
     updateStudioBookingStatus: updateStudioBookingStatus,
     getStats: getStats,
-    resetDb: resetDb
+    resetDb: resetDb,
+    // Notifications
+    notify: notify,
+    getNotificationsForOwner: getNotificationsForOwner,
+    getUnreadNotificationCount: getUnreadNotificationCount,
+    markNotificationsRead: markNotificationsRead,
+    // Ads
+    AD_SLOTS: AD_SLOTS,
+    createAd: createAd,
+    updateAd: updateAd,
+    deleteAd: deleteAd,
+    getAds: getAds,
+    getActiveAds: getActiveAds,
+    trackAdEvent: trackAdEvent,
+    // Complaints
+    createComplaint: createComplaint,
+    getComplaints: getComplaints,
+    updateComplaintStatus: updateComplaintStatus,
+    // Admin log
+    logAdminAction: logAdminAction,
+    getAdminActions: getAdminActions,
+    // Block accounts
+    setAccountBlocked: setAccountBlocked,
+    // Dictionaries management
+    addCity: addCity,
+    removeCity: removeCity,
+    addCategory: addCategory,
+    updateCategory: updateCategory,
+    removeCategory: removeCategory,
+    // Cloud sync
+    initCloudSync: initCloudSync,
+    getCloudState: getCloudState
   };
+
+  // Auto-start cloud sync on load (no-op if tables not created yet).
+  if (typeof window !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", function () { initCloudSync(); });
+    } else {
+      initCloudSync();
+    }
+  }
 })();
 

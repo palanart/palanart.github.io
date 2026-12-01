@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /admin.html
+Disallow: /add-host.html
+
+Sitemap: https://palanart.ru/sitemap.xml

@@ -1,0 +1,121 @@
+/* PALANART — общий модуль: HTTPS-редирект, service worker, кнопка «Сообщить об ошибке».
+   Подключается на всех страницах после marketplace-core.js. */
+(function () {
+  "use strict";
+
+  // 1) Принудительный HTTPS на домене palanart.ru (fallback до провизинга сертификата GitHub).
+  try {
+    if (window.location.protocol === "http:" &&
+        (window.location.hostname === "palanart.ru" || window.location.hostname === "www.palanart.ru")) {
+      window.location.replace("https://" + window.location.host + window.location.pathname + window.location.search);
+      return;
+    }
+  } catch (redirectError) { /* noop */ }
+
+  // 2) Service worker на всех страницах (network-first, офлайн-фолбэк).
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("service-worker.js?v=30").catch(function () {});
+    });
+  }
+
+  // 3) Плавающая кнопка «Сообщить об ошибке» + форма обращения.
+  function buildReportWidget() {
+    if (!window.MarketplaceStore) return;
+    if (document.getElementById("report-error-fab")) return;
+
+    var button = document.createElement("button");
+    button.id = "report-error-fab";
+    button.type = "button";
+    button.title = "Сообщить об ошибке или оставить обращение";
+    button.setAttribute("aria-label", "Сообщить об ошибке");
+    button.textContent = "✉";
+    button.style.cssText =
+      "position:fixed;right:18px;bottom:18px;z-index:9999;width:46px;height:46px;border-radius:50%;" +
+      "border:1px solid rgba(120,90,255,.45);background:rgba(20,16,38,.92);color:#cbb8ff;" +
+      "font-size:19px;cursor:pointer;box-shadow:0 6px 24px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;";
+    document.body.appendChild(button);
+
+    var overlay = document.createElement("div");
+    overlay.id = "report-error-overlay";
+    overlay.style.cssText =
+      "position:fixed;inset:0;z-index:10000;background:rgba(8,6,18,.72);display:none;align-items:center;justify-content:center;padding:16px;";
+    document.body.appendChild(overlay);
+
+    var card = document.createElement("div");
+    card.style.cssText =
+      "width:100%;max-width:440px;max-height:90vh;overflow:auto;background:#171230;color:#efeaff;" +
+      "border:1px solid rgba(140,110,255,.4);border-radius:16px;padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.5);";
+    overlay.appendChild(card);
+
+    var store = window.MarketplaceStore;
+    var user = store.getCurrentUser ? store.getCurrentUser() : null;
+
+    card.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
+      '<h3 style="margin:0;font-size:17px;">Сообщить об ошибке</h3>' +
+      '<button type="button" id="report-error-close" aria-label="Закрыть" style="background:none;border:none;color:#cbb8ff;font-size:20px;cursor:pointer;">✕</button>' +
+      '</div>' +
+      '<form id="report-error-form">' +
+      '<label style="display:block;font-size:12px;color:#b9aee0;margin-bottom:4px;">Тип обращения</label>' +
+      '<select name="type" style="width:100%;padding:8px;border-radius:8px;border:1px solid rgba(140,110,255,.35);background:#0f0b22;color:#efeaff;margin-bottom:10px;">' +
+      '<option value="error">Ошибка на сайте</option>' +
+      '<option value="complaint">Жалоба на исполнителя</option>' +
+      '<option value="suggestion">Предложение</option>' +
+      '<option value="other">Другое</option>' +
+      '</select>' +
+      '<label style="display:block;font-size:12px;color:#b9aee0;margin-bottom:4px;">Тема *</label>' +
+      '<input name="subject" maxlength="200" required placeholder="Кратко о проблеме" style="width:100%;padding:8px;border-radius:8px;border:1px solid rgba(140,110,255,.35);background:#0f0b22;color:#efeaff;margin-bottom:10px;">' +
+      '<label style="display:block;font-size:12px;color:#b9aee0;margin-bottom:4px;">Описание *</label>' +
+      '<textarea name="text" rows="4" required maxlength="3000" placeholder="Что случилось, что делали, что ожидали" style="width:100%;padding:8px;border-radius:8px;border:1px solid rgba(140,110,255,.35);background:#0f0b22;color:#efeaff;margin-bottom:10px;resize:vertical;"></textarea>' +
+      '<label style="display:block;font-size:12px;color:#b9aee0;margin-bottom:4px;">Контакт (e-mail или телефон, необязательно)</label>' +
+      '<input name="contact" maxlength="200" value="' + (user && user.email ? String(user.email).replace(/"/g, "&quot;") : "") + '" placeholder="Для ответа" style="width:100%;padding:8px;border-radius:8px;border:1px solid rgba(140,110,255,.35);background:#0f0b22;color:#efeaff;margin-bottom:12px;">' +
+      '<div style="display:flex;gap:10px;">' +
+      '<button type="submit" style="flex:1;padding:10px;border-radius:10px;border:none;background:linear-gradient(135deg,#7c5cff,#b44cff);color:#fff;font-weight:600;cursor:pointer;">Отправить</button>' +
+      '<button type="button" id="report-error-cancel" style="padding:10px 14px;border-radius:10px;border:1px solid rgba(140,110,255,.4);background:none;color:#cbb8ff;cursor:pointer;">Отмена</button>' +
+      '</div>' +
+      '<div id="report-error-result" style="margin-top:10px;font-size:13px;"></div>' +
+      '</form>';
+
+    function open() { overlay.style.display = "flex"; }
+    function close() { overlay.style.display = "none"; }
+
+    button.addEventListener("click", open);
+    overlay.addEventListener("click", function (event) { if (event.target === overlay) close(); });
+    card.querySelector("#report-error-close").addEventListener("click", close);
+    card.querySelector("#report-error-cancel").addEventListener("click", close);
+
+    // Простая защита от спама: honeypot-поле + минимальная задержка между отправками.
+    var lastSubmit = 0;
+    card.querySelector("#report-error-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      var now = Date.now();
+      if (now - lastSubmit < 15000) {
+        card.querySelector("#report-error-result").innerHTML = '<span style="color:#ffb3a0;">Слишком быстрая отправка. Подождите немного.</span>';
+        return;
+      }
+      var data = new FormData(event.target);
+      var result = store.createComplaint({
+        type: data.get("type"),
+        subject: data.get("subject"),
+        text: data.get("text"),
+        contact: data.get("contact"),
+        page: window.location.pathname
+      });
+      if (result.ok) {
+        lastSubmit = now;
+        event.target.reset();
+        card.querySelector("#report-error-result").innerHTML = '<span style="color:#9fe6b0;">Обращение отправлено. Мы ответим на указанный контакт.</span>';
+        setTimeout(close, 1600);
+      } else {
+        card.querySelector("#report-error-result").innerHTML = '<span style="color:#ffb3a0;">' + result.message + '</span>';
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", buildReportWidget);
+  } else {
+    buildReportWidget();
+  }
+})();

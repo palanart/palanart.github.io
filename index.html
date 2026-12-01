@@ -56,6 +56,7 @@
 
   <main class="shell">
     <div id="site-message"></div>
+    <div id="ad-slot-hero" class="ad-slot"></div>
     <section class="hero" data-scene="hero">
       <div class="hero-grid">
         <article class="hero-card">
@@ -435,6 +436,7 @@
         <label class="summary-pill"><input id="filter-video" type="checkbox"> Только с видео</label>
         <button class="ghost-btn" type="button" id="clear-filters">Сбросить фильтры</button>
       </div>
+      <div id="ad-slot-catalog" class="ad-slot"></div>
       <div id="catalog-grid" class="cards-grid"></div>
     </section>
 
@@ -445,6 +447,7 @@
           <p>Расширенная структура публичного профиля артиста с медиа, условиями, FAQ и сервисными блоками.</p>
         </div>
       </div>
+      <div id="ad-slot-profile" class="ad-slot"></div>
       <div id="profile-detail" class="panel"></div>
     </section>
 
@@ -465,6 +468,7 @@
           <p>Заказчики, артисты и партнёры могут публиковать запросы на услуги, релизное сопровождение, сотрудничество и студийные задачи.</p>
         </div>
       </div>
+      <div id="ad-slot-board" class="ad-slot"></div>
       <div class="split">
         <form id="board-form" class="panel">
           <div id="board-message"></div>
@@ -752,6 +756,7 @@
   </footer>
 
   <script src="marketplace-core.js"></script>
+  <script src="site-common.js?v=20261201a"></script>
   <script src="visual-motion.js"></script>
   <script>
     (function () {
@@ -985,6 +990,43 @@
       draw(requests, "requests-grid", "Пока нет открытых запросов заказчиков.");
       draw(offers, "offers-grid", "Пока нет публичных предложений от артистов и партнёров.");
     }
+    // ==================== РЕКЛАМНЫЕ СЛОТЫ ====================
+    // Пустой слот не рендерится — место не занимает и дизайн не ломается.
+    function renderAdSlot(slotId, slotKey) {
+      const target = byId(slotId);
+      if (!target) return;
+      let ads = [];
+      try { ads = MarketplaceStore.getActiveAds(slotKey); } catch (error) { ads = []; }
+      if (!ads.length) { target.innerHTML = ""; target.style.display = "none"; return; }
+      target.style.display = "";
+      target.innerHTML = ads.map(function (ad) {
+        const safeTitle = escapeHtml(ad.title || "");
+        const safeText = escapeHtml(ad.text || "");
+        const link = ad.linkUrl ? '<a class="ad-link" href="' + escapeHtml(ad.linkUrl) + '" data-ad-click="' + escapeHtml(ad.id) + '">Подробнее →</a>' : '';
+        return '<div class="ad-card" data-ad-view="' + escapeHtml(ad.id) + '">' +
+          '<span class="ad-badge">Реклама</span>' +
+          '<div class="ad-title">' + safeTitle + '</div>' +
+          (safeText ? '<div class="ad-text">' + safeText + '</div>' : '') +
+          link +
+          '</div>';
+      }).join("");
+      target.querySelectorAll("[data-ad-view]").forEach(function (card) {
+        MarketplaceStore.trackAdEvent(card.getAttribute("data-ad-view"), "view");
+      });
+      target.querySelectorAll("[data-ad-click]").forEach(function (link) {
+        link.addEventListener("click", function () {
+          MarketplaceStore.trackAdEvent(link.getAttribute("data-ad-click"), "click");
+        });
+      });
+    }
+
+    function renderAdSlots() {
+      renderAdSlot("ad-slot-hero", "hero");
+      renderAdSlot("ad-slot-catalog", "catalog");
+      renderAdSlot("ad-slot-profile", "profile");
+      renderAdSlot("ad-slot-board", "board");
+    }
+
     function renderReviews() {
       const reviews = MarketplaceStore.getDb().reviews || [];
       byId("reviews-grid").innerHTML = reviews.length ? reviews.slice(0, 8).map(function (review) { const profile = MarketplaceStore.getProfileById(review.profileId); return '<div class="hero-point"><strong>' + escapeHtml(review.authorName) + '</strong><div class="muted">' + escapeHtml(profile ? profile.name : "Артист") + ' · ' + review.rating + ' / 5</div><div>' + escapeHtml(review.text) + '</div></div>'; }).join("") : '<div class="empty">После первых завершённых сервисов и проектов здесь появятся реальные отзывы заказчиков.</div>';
@@ -1143,13 +1185,15 @@
       }
     })();
     renderCategoryFilter();
+    renderAdSlots();
     renderHeroStats();
     renderCatalog();
     const linkedProfileId = new URLSearchParams(location.search).get("profile");
     if (linkedProfileId && MarketplaceStore.getProfiles().some(function (profile) { return profile.id === linkedProfileId; })) window.selectProfile(linkedProfileId);
     renderBoard();
     renderReviews();
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js?v=7").then(function (registration) {
+    // Service worker регистрирует site-common.js (единый URL для всех страниц).
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js?v=30").then(function (registration) {
       if (registration && registration.update) registration.update();
     }).catch(function () {});
   </script>

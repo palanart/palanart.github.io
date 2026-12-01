@@ -1,0 +1,94 @@
+# PALANART — Технический аудит (Блок I, п. 1–10)
+Дата: 2026-12-01. Код: github.com/palanart/palanart.github.io (ветка main, commit d41f3be, 2026-11-28).
+Резервная копия: /home/user/palanart-backup-20261201.tar.gz (45 МБ, включая .git).
+
+## 1. Архитектура (что есть)
+- Статический сайт на GitHub Pages (palanart.github.io), домен palanart.ru через CNAME-файл + A-записи 185.199.108–111.153.
+- Фронтенд: чистый HTML/CSS/JS (без сборки), ~40 файлов, 22 МБ ассетов.
+- Данные маркетплейса: localStorage браузера (ключ palan_marketplace_db_v7) — профили, заявки, котировки, сделки, отзывы, доска объявлений, тикеты, настройки, словари, админы.
+- Авторизация: Supabase Auth (GoTrue), проект oimwiyncaxffcijqtmzf. E-mail/пароль + соцвход через Edge Functions: auth-telegram-start, auth-vk-start, auth-max-start, auth-yandex-start (+callback). Google — через OAuth-redirect.
+- БД Supabase: таблицы существуют (profiles, users, artists, leads, quotes, deals, reviews, board_posts, ads, admin_actions, cities, categories, settings, notifications, complaints, tickets, favorites), но ПУСТЫЕ — данные не синхронизированы из localStorage.
+- Сид-данные: 2 исполнителя (Ольга Осипова — VIP, Чебоксары; Александр Яшков — DJ, Чебоксары).
+
+## 2. Найденные ошибки и проблемы
+
+### Критические
+| # | Проблема | Файл | Статус |
+|---|----------|------|--------|
+| C1 | **Админ-панель не работает на palanart.ru**: isOwnerAdminOrigin() допускает только localhost и palanart.github.io, домен palanart.ru не в списке → вход возвращает «Админка доступна только владельцу в закрытой локальной сборке» | marketplace-core.js:610-614 | к исправлению |
+| C2 | **SSL-сертификат не покрывает palanart.ru**: GitHub выдаёт сертификат *.github.io (SAN без palanart.ru), браузеры показывают предупреждение. CNAME закоммичен 28.11.2026 — GitHub ещё не провизинил сертификат (до 7 дней) | DNS/cert | отслеживать |
+| C3 | **HTTPS не принудительный**: http://palanart.ru отдаёт 200 без редиректа (GitHub начнёт редиректить после провизинга сертификата) | — | отслеживать + fallback |
+| C4 | **Данные не синхронизированы с Supabase**: всё в localStorage → заявка клиента не видна исполнителю на другом устройстве, админка работает только в браузере владельца | marketplace-core.js | к исправлению (sync-слой) |
+| C5 | **Категории не соответствуют ТЗ**: нет «Певцы», «Танцевальные коллективы», «Артисты», «Другие специалисты»; лишние «Группы», «Декораторы», «Кейтеринг» | marketplace-core.js:8-19 | к исправлению |
+
+### Средние
+| # | Проблема | Файл |
+|---|----------|------|
+| M1 | robots.txt отсутствует (404 на GitHub Pages) | — |
+| M2 | sitemap.xml отсутствует (404) | — |
+| M3 | Нет meta description / Open Graph / canonical на всех страницах | *.html |
+| M4 | Календарь занятости — textarea с текстом «дата\|статус», а не настоящий календарь | artist.html:432 |
+| M5 | Уведомления: поле notifications существует, но UI уведомлений нет | marketplace-core.js |
+| M6 | Кнопка «Сообщить об ошибке» отсутствует (есть только тикеты в кабинетах) | — |
+| M7 | Рекламные места: нет системных слотов (hero-баннер, в каталоге, в карточках) | index.html |
+| M8 | Объявления: доска есть (board), но модерации и сроков публикации нет | marketplace-core.js |
+| M9 | Фото/видео загружаются как base64 в localStorage (лимит ~5 МБ на всё) | artist.html |
+| M10 | Пароль админа хранится в localStorage в открытом виде | marketplace-core.js |
+| M11 | Спам-защита форм: только honeypot? — нет, формам нужен rate-limit/honeypot | zayavka.html и др. |
+| M12 | Service worker кэширует 33 файла, CACHE_NAME v29 — при изменении файлов нужен bump | service-worker.js |
+| M13 | 4 больших PNG (3.2–3.6 МБ каждый) грузятся без lazy | assets/*.png |
+| M14 | Ведущие/DJ/Музыканты страницы (vedushie.html, dj.html, music.html) — шаблонные, без фильтров по специализации внутри | *.html |
+| M15 | partner.html — кабинет партнёра (лейблы/релизы/роялти) — вне ТЗ, но работает | partner.html |
+
+### Мелкие
+- M16: manifest.json без description; иконки есть (192/512/apple).
+- M17: В index.html nav нет ссылки на «Объявления» и «Заявки».
+- M18: assistant-widget (ИИ-консультант) выключен (enabled:false) — ок, заглушка осознанная.
+- M19: add-host.html — быстрая анкета, работает, но создаёт данные только в localStorage.
+- M20: В seed-данных Ольга Осипова: travelRadiusKm: 0 (не едет за город) — согласовано.
+
+## 3. Что работает (проверено)
+- Регистрация/вход e-mail через Supabase (auth-bridge.js + GoTrue) — код полный, edge functions развернуты.
+- Соцвход Telegram/VK/MAX/Яндекс — edge functions отвечают 200, но сообщают «ещё не настроен» (нужны секреты от владельца).
+- Google OAuth — через Supabase OAuth (нужен клиент в настройках Supabase).
+- Восстановление пароля — реализовано (resetPassword → письмо от Supabase).
+- Подтверждение e-mail — включено (email_confirm: true в настройках GoTrue).
+- Каталог: поиск, фильтры (город/категория/цена/язык/видео/сортировка), избранное, сравнение, отзывы, VIP-карточки — код рабочий.
+- Заявки: форма → createLead → статусы, котировки, сделки, чаты — код рабочий (в localStorage).
+- Темы светлая/тёмная, мобильное меню — работают.
+- Все внутренние ссылки и скрипты существуют (проверено).
+- Синтаксис JS: все файлы проходят node --check.
+
+## 4. Перечень исправлений (план)
+1. marketplace-core.js: добавить palanart.ru в isOwnerAdminOrigin (C1).
+2. marketplace-core.js: расширить категории до списка из ТЗ (певцы, танцевальные коллективы, артисты, другие), сохранить существующие id (C5).
+3. marketplace-core.js: sync-слой localStorage → Supabase (upsert при изменениях, pull при загрузке) (C4).
+4. marketplace-core.js: нормализация категорий/городов при миграции старых данных.
+5. robots.txt + sitemap.xml (M1, M2).
+6. SEO: meta description, OG, canonical на всех страницах (M3).
+7. Календарь занятости: визуальный календарь на месяц (M4).
+8. Уведомления: центр уведомлений в кабинетах (M5).
+9. Кнопка «Сообщить об ошибке» + форма жалобы → complaints/tickets (M6).
+10. Рекламные слоты: hero-баннер, каталог, карточка исполнителя + управление в админке (M7).
+11. Объявления: модерация + сроки публикации (M8).
+12. Загрузка фото/видео в Supabase Storage (M9).
+13. Хэширование пароля админа (SHA-256) + миграция (M10).
+14. Honeypot + rate-limit на публичных формах (M11).
+15. Bump service worker cache (M12).
+16. Lazy-load больших изображений (M13).
+17. Навигация: добавить «Объявления» и «Заявки» (M17).
+18. HTTPS fallback-редирект (JS) до провизинга сертификата (C3).
+19. Админка: журнал действий (admin_actions), блокировка пользователей, управление городами/категориями/рекламой.
+20. Тестирование и публикация.
+
+## 5. Что требуется от владельца
+1. **Секреты соцвхода** (в Supabase Dashboard → Edge Functions → Secrets):
+   - Telegram: TELEGRAM_BOT_TOKEN (бот от @BotFather) + TELEGRAM_ALLOWED_DOMAINS=palanart.ru
+   - VK: VK_CLIENT_ID, VK_CLIENT_SECRET (приложение VK ID, redirect: https://oimwiyncaxffcijqtmzf.supabase.co/auth/v1/callback)
+   - Яндекс: YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET (Яндекс ID, redirect: https://oimwiyncaxffcijqtmzf.supabase.co/auth/v1/callback)
+   - MAX: MAX_BOT_TOKEN / MAX_APP_ID (если есть официальный способ)
+   - Google: включить Google в Supabase → Authentication → Providers (OAuth Client ID/Secret, redirect: https://oimwiyncaxffcijqtmzf.supabase.co/auth/v1/callback)
+2. **Сертификат palanart.ru**: дождаться провизинга GitHub (до 7 дней с 28.11.2026) или проверить Settings → Pages → Custom domain.
+3. **E-mail для писем**: Supabase по умолчанию шлёт письма от zen@supabase.io. Для palanart.ru — настроить Custom SMTP (напр., через Reg.ru, MX уже настроен) или принять письма от Supabase.
+4. **Согласование**: тексты документов (политика конфиденциальности, правила), список 33 городов (сейчас 33 — сверить), условия VIP-размещения.
+5. **Доступ к Supabase Dashboard** (или выполнить SQL-скрипт создания таблиц/RLS — предоставлю).

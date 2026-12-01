@@ -3,6 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Административная панель маркетплейса Palanart.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Palanart">
+  <meta property="og:title" content="Админка | Palanart">
+  <meta property="og:description" content="Административная панель маркетплейса Palanart.">
+  <meta property="og:url" content="https://palanart.ru/admin.html">
+  <meta property="og:locale" content="ru_RU">
+  <link rel="canonical" href="https://palanart.ru/admin.html">
   <title>Админка | Palanart</title>
   <link rel="stylesheet" href="marketplace.css">
 </head>
@@ -219,58 +227,16 @@
 
       <div class="panel" style="margin-top:18px;">
         <div class="section-head"><div><h2>Сервисный вход и соцсети</h2><p class="muted">Управление входом через Telegram, VK ID, MAX и Яндекс.</p></div></div>
-        <form id="auth-settings-form" class="form-grid">
-          <label>Режим авторизации
-            <select name="mode">
-              <option value="local">Локальный</option>
-              <option value="supabase">Supabase</option>
-            </select>
-          </label>
-          <label>Supabase URL
-            <input name="supabaseUrl" type="url" placeholder="https://your-project.supabase.co">
-          </label>
-          <label>Supabase anon key
-            <input name="supabaseAnonKey" type="text" placeholder="eyJ...">
-          </label>
-          <label>Telegram
-            <select name="telegramEnabled">
-              <option value="true">Включён</option>
-              <option value="false">Выключен</option>
-            </select>
-          </label>
-          <label>VK ID
-            <select name="vkEnabled">
-              <option value="true">Включён</option>
-              <option value="false">Выключен</option>
-            </select>
-          </label>
-          <label>MAX
-            <select name="maxEnabled">
-              <option value="true">Включён</option>
-              <option value="false">Выключен</option>
-            </select>
-          </label>
-          <label>Яндекс
-            <select name="yandexEnabled">
-              <option value="true">Включён</option>
-              <option value="false">Выключен</option>
-            </select>
-          </label>
-          <label style="grid-column:1/-1;">Внешний URL для Telegram
-            <input name="telegramAuthUrl" type="url" placeholder="https://oimwiyncaxffcijqtmzf.supabase.co/functions/v1/auth-telegram-start">
-          </label>
-          <label style="grid-column:1/-1;">Внешний URL для VK ID
-            <input name="vkAuthUrl" type="url" placeholder="https://oimwiyncaxffcijqtmzf.supabase.co/functions/v1/auth-vk-start">
-          </label>
-          <label style="grid-column:1/-1;">Внешний URL для MAX
-            <input name="maxAuthUrl" type="url" placeholder="https://oimwiyncaxffcijqtmzf.supabase.co/functions/v1/auth-max-start">
-          </label>
-          <label style="grid-column:1/-1;">Внешний URL для Яндекс
-            <input name="yandexAuthUrl" type="url" placeholder="https://oimwiyncaxffcijqtmzf.supabase.co/functions/v1/auth-yandex-start">
-          </label>
-          <button class="primary-btn" type="submit">Сохранить auth</button>
-        </form>
-        <p class="muted" style="margin-top:12px;">Telegram, VK ID, MAX и Яндекс управляются из этой панели. В локальном режиме они работают как тестовый соцвход, в Supabase-режиме — через внешние auth-обработчики.</p>
+        <div id="auth-status-panel" class="detail-box">
+          <div class="detail-stack" style="margin-top:0;">
+            <div><strong>Режим:</strong> <span id="auth-status-mode">—</span></div>
+            <div><strong>Supabase URL:</strong> <span id="auth-status-url" style="word-break:break-all;">—</span></div>
+            <div><strong>Anon key:</strong> <span id="auth-status-key">—</span></div>
+            <div style="margin-top:10px;"><strong>Провайдеры входа:</strong></div>
+            <div id="auth-status-providers" class="skills" style="margin-top:8px;"></div>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:12px;">Конфигурация чтения: <code>auth-config.js</code> (задеплоенный файл). Секреты провайдеров (client_id/secret) хранятся в Supabase Edge Functions — в браузере их не видно. Чтобы включить соцвход, владелец добавляет секреты в Supabase Dashboard → Edge Functions → Secrets.</p>
       </div>
 
       <div class="panel" style="margin-top:18px;" id="admin-profile-ops" data-scene="catalog">
@@ -346,6 +312,69 @@
           <div id="admin-tickets-list" class="table-list"></div>
         </div>
       </div>
+
+      <div class="split" style="margin-top:18px;" id="admin-ads-ops" data-scene="release">
+        <div class="panel">
+          <div class="section-head"><div><h2>Реклама и баннеры</h2><p class="muted">Рекламные места на главной, в каталоге, в карточках и на доске объявлений. Пустые места не показываются.</p></div></div>
+          <form id="admin-ad-form" class="stacked-form" style="margin-bottom:14px;">
+            <input type="text" name="title" placeholder="Название объявления *" required maxlength="120">
+            <textarea name="text" rows="2" placeholder="Текст (до 1000 символов)" maxlength="1000"></textarea>
+            <div class="split" style="grid-template-columns:repeat(2,1fr);gap:10px;">
+              <select name="slot">
+                <option value="hero">Главная страница</option>
+                <option value="catalog">Каталог исполнителей</option>
+                <option value="profile">Карточка исполнителя</option>
+                <option value="board">Доска объявлений</option>
+              </select>
+              <input type="text" name="city" placeholder="Город (необязательно)">
+            </div>
+            <div class="split" style="grid-template-columns:repeat(2,1fr);gap:10px;">
+              <input type="date" name="startDate">
+              <input type="date" name="endDate" title="До какого числа показывать">
+            </div>
+            <input type="url" name="linkUrl" placeholder="Ссылка для перехода (необязательно)">
+            <button type="submit" class="primary-btn">Опубликовать</button>
+          </form>
+          <div id="admin-ads-list" class="table-list"></div>
+        </div>
+        <div class="panel">
+          <div class="section-head"><div><h2>Жалобы и обращения</h2><p class="muted">Обращения через кнопку «Сообщить об ошибке» и формы кабинетов.</p></div></div>
+          <div id="admin-complaints-list" class="table-list"></div>
+        </div>
+      </div>
+
+      <div class="split" style="margin-top:18px;" id="admin-dict-ops" data-scene="trust">
+        <div class="panel">
+          <div class="section-head"><div><h2>Города</h2><p class="muted">Список городов для фильтров и заявок.</p></div></div>
+          <form id="admin-city-form" style="display:flex;gap:8px;margin-bottom:12px;">
+            <input type="text" name="city" placeholder="Новый город" required maxlength="60" style="flex:1;">
+            <button type="submit" class="ghost-btn">Добавить</button>
+          </form>
+          <div id="admin-cities-list" class="tag-list"></div>
+        </div>
+        <div class="panel">
+          <div class="section-head"><div><h2>Категории</h2><p class="muted">Категории исполнителей для каталога.</p></div></div>
+          <form id="admin-category-form" style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+            <input type="text" name="id" placeholder="id (латиницей)" required maxlength="40" style="flex:1;min-width:120px;">
+            <input type="text" name="label" placeholder="Название" required maxlength="60" style="flex:1;min-width:140px;">
+            <input type="text" name="group" placeholder="Группа" maxlength="40" style="flex:1;min-width:120px;">
+            <button type="submit" class="ghost-btn">Добавить</button>
+          </form>
+          <div id="admin-categories-list" class="table-list"></div>
+        </div>
+      </div>
+
+      <div class="split" style="margin-top:18px;" id="admin-users-ops" data-scene="trust">
+        <div class="panel">
+          <div class="section-head"><div><h2>Пользователи и блокировки</h2><p class="muted">Заказчики и исполнители. Блокировка скрывает аккаунт от новых действий.</p></div></div>
+          <div id="admin-users-list" class="table-list"></div>
+        </div>
+        <div class="panel">
+          <div class="section-head"><div><h2>Журнал действий</h2><p class="muted">Административные действия: вход, реклама, модерация, блокировки.</p></div></div>
+          <div id="admin-actions-list" class="table-list"></div>
+        </div>
+      </div>
+
       </div>
       <aside class="page-shell-aside">
         <div class="floating-panel">
@@ -368,6 +397,7 @@
   </main>
 
   <script src="marketplace-core.js"></script>
+  <script src="site-common.js?v=20261201a"></script>
   <script src="visual-motion.js"></script>
   <script>
     (function () {
@@ -605,25 +635,7 @@
       form.defaultDepositPercent.value = settings.defaultDepositPercent || 30;
       form.leadResponseHours.value = settings.leadResponseHours || 2;
       form.commissionsEnabled.value = String(Boolean(settings.commissionsEnabled));
-      const authForm = byId("auth-settings-form");
-      let authConfig = {};
-      try {
-        authConfig = JSON.parse(localStorage.getItem("palanart_auth_config") || "{}");
-      } catch (_error) {
-        authConfig = {};
-      }
-      authForm.mode.value = authConfig.mode || "local";
-      authForm.supabaseUrl.value = authConfig.supabaseUrl || "";
-        authForm.supabaseAnonKey.value = authConfig.supabaseAnonKey || "";
-        const providers = Array.isArray(authConfig.socialProviders) ? authConfig.socialProviders : [];
-        authForm.telegramEnabled.value = String(providers.some(function (item) { return item.id === "telegram"; }));
-        authForm.vkEnabled.value = String(providers.some(function (item) { return item.id === "vk"; }));
-        authForm.maxEnabled.value = String(providers.some(function (item) { return item.id === "max"; }));
-        authForm.yandexEnabled.value = String(providers.some(function (item) { return item.id === "yandex"; }));
-        authForm.telegramAuthUrl.value = authConfig.externalProviderUrls && authConfig.externalProviderUrls.telegram ? authConfig.externalProviderUrls.telegram : "";
-        authForm.vkAuthUrl.value = authConfig.externalProviderUrls && authConfig.externalProviderUrls.vk ? authConfig.externalProviderUrls.vk : "";
-        authForm.maxAuthUrl.value = authConfig.externalProviderUrls && authConfig.externalProviderUrls.max ? authConfig.externalProviderUrls.max : "";
-        authForm.yandexAuthUrl.value = authConfig.externalProviderUrls && authConfig.externalProviderUrls.yandex ? authConfig.externalProviderUrls.yandex : "";
+      renderAuthStatus();
     }
     function renderDictionaries() {
       const dict = MarketplaceStore.getDictionaries();
@@ -742,6 +754,83 @@
         return '<div class="table-row"><div><strong>' + escapeHtml(ticket.subject) + '</strong><div class="muted">' + escapeHtml(ownerLabel) + ' · ' + escapeHtml(ticket.category || "общий") + ' · ' + escapeHtml(statusLabel(ticket.priority || "normal")) + '</div></div><div>' + escapeHtml(ticket.message || "Без комментария") + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(ticket.status || "open")) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setTicketStatus(\'' + ticket.id + '\', \'in_progress\')">В работу</button><button class="ghost-btn" type="button" onclick="setTicketStatus(\'' + ticket.id + '\', \'resolved\')">Решён</button><button class="ghost-btn" type="button" onclick="setTicketStatus(\'' + ticket.id + '\', \'closed\')">Закрыть</button></div></div>';
       }).join("") : '<div class="empty">Открытых тикетов пока нет.</div>';
     }
+    // ==================== РЕКЛАМА / ЖАЛОБЫ / СЛОВАРИ / ПОЛЬЗОВАТЕЛИ ====================
+
+    function adStatusLabel(status) {
+      return { active: "Активно", paused: "Пауза", ended: "Завершено" }[status] || status;
+    }
+
+    function renderAdsOps() {
+      const ads = MarketplaceStore.getAds();
+      byId("admin-ads-list").innerHTML = ads.length ? ads.map(function (ad) {
+        const slotLabel = ({ hero: "Главная", catalog: "Каталог", profile: "Карточка", board: "Доска" })[ad.slot] || ad.slot;
+        const period = ad.startDate + (ad.endDate ? " — " + ad.endDate : " — без даты окончания");
+        return '<div class="table-row"><div><strong>' + escapeHtml(ad.title) + '</strong><div class="muted">' + escapeHtml(slotLabel) + ' · ' + escapeHtml(period) + (ad.city ? ' · ' + escapeHtml(ad.city) : "") + '</div></div><div class="muted">Просмотры: ' + Number(ad.views || 0) + ' · Переходы: ' + Number(ad.clicks || 0) + '</div><div><span class="badge accent">' + escapeHtml(adStatusLabel(ad.status)) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setAdStatus(\'' + ad.id + '\', \'' + (ad.status === "active" ? "paused" : "active") + '\')">' + (ad.status === "active" ? "Пауза" : "Включить") + '</button><button class="ghost-btn" type="button" onclick="deleteAdById(\'' + ad.id + '\')">Удалить</button></div></div>';
+      }).join("") : '<div class="empty">Рекламных объявлений пока нет. Создайте первое — оно появится в выбранном слоте.</div>';
+    }
+
+    window.setAdStatus = function (id, status) { MarketplaceStore.updateAd(id, { status: status }); renderDashboard(); };
+    window.deleteAdById = function (id) { if (window.confirm("Удалить объявление?")) { MarketplaceStore.deleteAd(id); renderDashboard(); } };
+
+    function renderComplaintsOps() {
+      const complaints = MarketplaceStore.getComplaints();
+      byId("admin-complaints-list").innerHTML = complaints.length ? complaints.map(function (item) {
+        const typeLabel = { error: "Ошибка", complaint: "Жалоба", suggestion: "Предложение", other: "Другое" }[item.type] || item.type;
+        const statusMap = { new: "Новое", in_progress: "В работе", resolved: "Решено", closed: "Закрыто" };
+        return '<div class="table-row"><div><strong>' + escapeHtml(item.subject) + '</strong><div class="muted">' + escapeHtml(typeLabel) + ' · ' + new Date(item.createdAt).toLocaleDateString("ru-RU") + (item.contact ? ' · ' + escapeHtml(item.contact) : "") + '</div></div><div class="muted">' + escapeHtml(item.text.slice(0, 120)) + (item.text.length > 120 ? "…" : "") + '</div><div><span class="badge gold">' + (statusMap[item.status] || item.status) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'in_progress\')">В работу</button><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'resolved\')">Решено</button><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'closed\')">Закрыть</button></div></div>';
+      }).join("") : '<div class="empty">Обращений пока нет.</div>';
+    }
+
+    window.setComplaintStatus = function (id, status) {
+      const reply = status === "resolved" ? (window.prompt("Ответ заявителю (необязательно):") || "") : undefined;
+      MarketplaceStore.updateComplaintStatus(id, status, reply);
+      renderDashboard();
+    };
+
+    function renderDictOps() {
+      const cities = MarketplaceStore.getCities();
+      byId("admin-cities-list").innerHTML = cities.map(function (city) {
+        return '<span class="tag-chip">' + escapeHtml(city) + ' <button type="button" class="tag-remove" onclick="removeCityByName(\'' + escapeHtml(city).replace(/'/g, "\\'") + '\')" aria-label="Удалить город">×</button></span>';
+      }).join("");
+      const categories = MarketplaceStore.getDictionaries().categories || [];
+      byId("admin-categories-list").innerHTML = categories.map(function (category) {
+        return '<div class="table-row"><div><strong>' + escapeHtml(category.label) + '</strong><div class="muted">' + escapeHtml(category.id) + ' · ' + escapeHtml(category.group || "") + '</div></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="removeCategoryById(\'' + escapeHtml(category.id) + '\')">Удалить</button></div></div>';
+      }).join("");
+    }
+
+    window.removeCityByName = function (city) { MarketplaceStore.removeCity(city); renderDashboard(); };
+    window.removeCategoryById = function (id) { if (window.confirm("Удалить категорию? Существующие карточки сохранятся.")) { MarketplaceStore.removeCategory(id); renderDashboard(); } };
+
+    function renderUsersOps() {
+      const db = MarketplaceStore.getDb();
+      const users = (db.users || []).map(function (user) { return { type: "user", id: user.id, name: user.name, email: user.email, blocked: user.blocked }; });
+      const artists = (db.artists || []).map(function (artist) { return { type: "artist", id: artist.id, name: artist.name, email: artist.email, blocked: artist.blocked }; });
+      const all = users.concat(artists);
+      byId("admin-users-list").innerHTML = all.length ? all.map(function (account) {
+        const typeLabel = account.type === "artist" ? "Исполнитель" : "Заказчик";
+        return '<div class="table-row"><div><strong>' + escapeHtml(account.name) + '</strong><div class="muted">' + escapeHtml(typeLabel) + ' · ' + escapeHtml(account.email) + '</div></div><div>' + (account.blocked ? '<span class="badge bad">Заблокирован</span>' : '<span class="badge good">Активен</span>') + '</div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="toggleAccountBlocked(\'' + account.type + '\', \'' + account.id + '\')">' + (account.blocked ? "Разблокировать" : "Заблокировать") + '</button></div></div>';
+      }).join("") : '<div class="empty">Аккаунтов пока нет.</div>';
+    }
+
+    window.toggleAccountBlocked = function (type, id) {
+      const db = MarketplaceStore.getDb();
+      const key = type === "artist" ? "artists" : "users";
+      const account = (db[key] || []).find(function (item) { return item.id === id; });
+      MarketplaceStore.setAccountBlocked(type, id, !account.blocked);
+      renderDashboard();
+    };
+
+    function renderAdminActionsOps() {
+      const actions = MarketplaceStore.getAdminActions().slice(0, 30);
+      byId("admin-actions-list").innerHTML = actions.length ? actions.map(function (item) {
+        const details = Object.keys(item.details || {}).map(function (key) {
+          const value = item.details[key];
+          return escapeHtml(key) + ": " + escapeHtml(typeof value === "object" ? JSON.stringify(value) : String(value)).slice(0, 60);
+        }).join(", ");
+        return '<div class="table-row"><div><strong>' + escapeHtml(item.action) + '</strong><div class="muted">' + escapeHtml(item.adminEmail) + ' · ' + new Date(item.createdAt).toLocaleString("ru-RU") + '</div></div><div class="muted">' + details + '</div></div>';
+      }).join("") : '<div class="empty">Журнал пуст — действия появятся после первого входа.</div>';
+    }
+
     window.openAdminChat = function (dealId) {
       const chat = MarketplaceStore.getChatByDealId(dealId);
       const deal = MarketplaceStore.getDb().deals.find(function (item) { return item.id === dealId; });
@@ -801,23 +890,25 @@
       }
       if (!admin) return;
       byId("admin-name").textContent = "Авторизован: " + admin.name;
-      renderStats(); renderAdminExecutive(); renderAdminSystemRail(); renderAdminCommandCenter(); renderAdminActivityFeed(); renderAdminFocusStrip(); renderSettings(); renderDictionaries(); renderProfiles(); renderLeadsAndQuotes(); renderReviews(); renderChats(); renderReleaseOps(); renderAdminReleaseTimeline(); renderRoyaltyOps(); renderAdminFinanceWidgets(); renderStudioOps(); renderAdminSupportDesk();
+      renderStats(); renderAdminExecutive(); renderAdminSystemRail(); renderAdminCommandCenter(); renderAdminActivityFeed(); renderAdminFocusStrip(); renderSettings(); renderDictionaries(); renderProfiles(); renderLeadsAndQuotes(); renderReviews(); renderChats(); renderReleaseOps(); renderAdminReleaseTimeline(); renderRoyaltyOps(); renderAdminFinanceWidgets(); renderStudioOps(); renderAdminSupportDesk(); renderAdsOps(); renderComplaintsOps(); renderDictOps(); renderUsersOps(); renderAdminActionsOps();
       byId("chat-admin-box").innerHTML = '<div class="empty">Выберите кейс, чтобы посмотреть чат.</div>';
     }
     byId("admin-setup").addEventListener("submit", function (event) {
       event.preventDefault();
       const payload = Object.fromEntries(new FormData(event.target).entries());
-      const result = MarketplaceStore.createOwnerAdmin(payload);
-      if (!result.ok) return showMessage("login-message", result.message, "error");
-      showMessage("admin-message", "Закрытый доступ владельца создан.", "success");
-      renderDashboard();
+      Promise.resolve(MarketplaceStore.createOwnerAdmin(payload)).then(function (result) {
+        if (!result.ok) return showMessage("login-message", result.message, "error");
+        showMessage("admin-message", "Закрытый доступ владельца создан.", "success");
+        renderDashboard();
+      });
     });
     byId("admin-login").addEventListener("submit", function (event) {
       event.preventDefault();
       const payload = Object.fromEntries(new FormData(event.target).entries());
-      const result = MarketplaceStore.loginAdmin(payload.email, payload.password);
-      if (!result.ok) return showMessage("login-message", result.message, "error");
-      renderDashboard();
+      Promise.resolve(MarketplaceStore.loginAdmin(payload.email, payload.password)).then(function (result) {
+        if (!result.ok) return showMessage("login-message", result.message, "error");
+        renderDashboard();
+      });
     });
     byId("logout-admin").addEventListener("click", function () { MarketplaceStore.logout(); renderDashboard(); });
     byId("reset-db").addEventListener("click", function () { MarketplaceStore.resetDb(); showMessage("login-message", "База очищена. Закрытый доступ владельца сохранён, войдите заново.", "success"); renderDashboard(); });
@@ -828,31 +919,23 @@
       showMessage("admin-message", "Настройки сохранены.", "success");
       renderDashboard();
     });
-    byId("auth-settings-form").addEventListener("submit", function (event) {
-      event.preventDefault();
-      const payload = Object.fromEntries(new FormData(event.target).entries());
-        const config = {
-          mode: payload.mode || "local",
-          supabaseUrl: (payload.supabaseUrl || "").trim(),
-          supabaseAnonKey: (payload.supabaseAnonKey || "").trim(),
-          configVersion: 4,
-          socialProviders: [
-            payload.telegramEnabled === "true" ? { id: "telegram", label: "Telegram" } : null,
-            payload.vkEnabled === "true" ? { id: "vk", label: "VK ID" } : null,
-            payload.maxEnabled === "true" ? { id: "max", label: "MAX" } : null,
-            payload.yandexEnabled === "true" ? { id: "yandex", label: "Яндекс" } : null
-          ].filter(Boolean),
-          externalProviderUrls: {
-            telegram: (payload.telegramAuthUrl || "").trim(),
-            vk: (payload.vkAuthUrl || "").trim(),
-            max: (payload.maxAuthUrl || "").trim(),
-            yandex: (payload.yandexAuthUrl || "").trim()
-          }
-        };
-      localStorage.setItem("palanart_auth_config", JSON.stringify(config));
-      showMessage("admin-message", "Настройки сервисного входа сохранены. Обновите кабинеты заказчика и исполнителя.", "success");
-      renderSettings();
-    });
+    function renderAuthStatus() {
+      const cfg = window.PalanartAuthConfig || {};
+      const modeEl = byId("auth-status-mode");
+      const urlEl = byId("auth-status-url");
+      const keyEl = byId("auth-status-key");
+      const provEl = byId("auth-status-providers");
+      if (!modeEl) return;
+      modeEl.textContent = cfg.mode || "—";
+      urlEl.textContent = cfg.supabaseUrl || "—";
+      keyEl.textContent = cfg.supabaseAnonKey ? (cfg.supabaseAnonKey.slice(0, 12) + "…" + cfg.supabaseAnonKey.slice(-4)) : "—";
+      const providers = Array.isArray(cfg.socialProviders) ? cfg.socialProviders : [];
+      const labels = { telegram: "Telegram", vk: "VK ID", max: "MAX", yandex: "Яндекс", google: "Google" };
+      provEl.innerHTML = providers.map(function (item) {
+        return '<span class="skill">' + escapeHtml(labels[item.id] || item.id) + '</span>';
+      }).join("") || '<span class="muted">не настроены</span>';
+    }
+    renderAuthStatus(););
     byId("royalty-form").addEventListener("submit", function (event) {
       event.preventDefault();
       const payload = Object.fromEntries(new FormData(event.target).entries());

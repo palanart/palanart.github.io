@@ -4053,3 +4053,43 @@ body[data-theme="light"] .summary-pill {
 @media (max-width: 600px) {
   .client-social-login .auth-socials { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ==================== РЕКЛАМНЫЕ СЛОТЫ ==================== */
+.ad-slot { margin: 0 0 18px; }
+.ad-slot:empty { margin: 0; }
+.ad-card {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px dashed rgba(140, 110, 255, 0.45);
+  background: linear-gradient(120deg, rgba(124, 92, 255, 0.10), rgba(180, 76, 255, 0.06));
+  margin-bottom: 10px;
+}
+.ad-badge {
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #b9aee0;
+  border: 1px solid rgba(140, 110, 255, 0.4);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.ad-title { font-weight: 700; font-size: 1rem; }
+.ad-text { color: var(--muted, #b9aee0); font-size: .9rem; flex: 1 1 240px; }
+.ad-link {
+  color: #cbb8ff;
+  text-decoration: none;
+  font-weight: 600;
+  font-size: .9rem;
+  white-space: nowrap;
+}
+.ad-link:hover { text-decoration: underline; }
+body[data-theme="light"] .ad-card {
+  border-color: rgba(110, 80, 220, 0.45);
+  background: linear-gradient(120deg, rgba(124, 92, 255, 0.08), rgba(180, 76, 255, 0.04));
+}
+body[data-theme="light"] .ad-text { color: #5c5470; }
