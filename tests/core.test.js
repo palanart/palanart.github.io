@@ -30,6 +30,9 @@ const M = global.MarketplaceStore;
 // Load the email module so notify() can queue emails (p. 47).
 const emailSrc = fs.readFileSync(path.join(__dirname, "..", "notify-email.js"), "utf8");
 eval(emailSrc);
+// Load the telegram module so notify() can queue telegram messages (p. 48).
+const tgSrc = fs.readFileSync(path.join(__dirname, "..", "notify-telegram.js"), "utf8");
+eval(tgSrc);
 
 let passed = 0, failed = 0;
 function check(name, cond) {
@@ -163,6 +166,13 @@ function check(name, cond) {
   check("email поставлен в очередь", window.PalanartEmail.getOutbox().length === emailBefore + 1);
   check("email содержит получателя", window.PalanartEmail.getOutbox()[0].to === user.email);
   check("email не дублируется в окне 15 мин", window.PalanartEmail.getOutbox().length === emailBefore + 1);
+
+  console.log("== Telegram-уведомления (п. 48) ==");
+  const tgBefore = window.PalanartTelegram.getOutbox().length;
+  M.notify("user", user.id, "Тестовое сообщение в Telegram");
+  check("telegram поставлен в очередь", window.PalanartTelegram.getOutbox().length === tgBefore + 1);
+  check("telegram содержит текст", /Тестовое сообщение в Telegram/.test(window.PalanartTelegram.getOutbox()[0].text));
+  check("telegram не дублируется в окне 15 мин", window.PalanartTelegram.getOutbox().length === tgBefore + 1);
 
   console.log("== Уведомления (п. 30, 47) ==");
   const unreadBefore = M.getUnreadNotificationCount("user", user.id);

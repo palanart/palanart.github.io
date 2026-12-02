@@ -1,4 +1,4 @@
-const CACHE_NAME = "palanart-cache-v31";
+const CACHE_NAME = "palanart-cache-v32";
 const FILES_TO_CACHE = [
   "./",
   "./index.html",
@@ -31,6 +31,7 @@ const FILES_TO_CACHE = [
   "./category-template.js",
   "./site-common.js",
   "./notify-email.js",
+  "./notify-telegram.js",
   "./admin.html",
   "./privacy.html",
   "./terms.html",

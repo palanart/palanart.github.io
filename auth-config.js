@@ -17,6 +17,14 @@
       serviceId: "",
       templateId: ""
     },
+    // Telegram notifications (item 48). Owner: create a bot via @BotFather,
+    // get its token, and the chat_id of the admin channel/chat that should
+    // receive marketplace alerts. Until both are set, messages are queued
+    // locally and never lost.
+    telegram: {
+      botToken: "",
+      chatId: ""
+    },
     socialProviders: [
       { id: "google", label: "Google" },
       { id: "telegram", label: "Telegram" }, { id: "vk", label: "VK ID" },

@@ -247,6 +247,16 @@
           </div>
         </div>
         <p class="muted" style="margin-top:12px;">Чтобы включить отправку: создайте бесплатный аккаунт на <code>emailjs.com</code>, добавьте SMTP-сервис и шаблон с переменными <code>{{to_email}}</code>, <code>{{subject}}</code>, <code>{{message}}</code>, затем впишите publicKey/serviceId/templateId в <code>auth-config.js</code>.</p>
+
+        <div class="section-head" style="margin-top:20px;"><div><h2>Telegram-уведомления</h2><p class="muted">Очередь сообщений по заявкам, котировкам и сделкам через Telegram-бота. Пока бот не подключён — сообщения копятся в очереди и не теряются.</p></div></div>
+        <div id="telegram-status-panel" class="detail-box">
+          <div class="detail-stack" style="margin-top:0;">
+            <div><strong>Статус:</strong> <span id="telegram-status-mode">—</span></div>
+            <div><strong>Очередь:</strong> <span id="telegram-status-queue">—</span></div>
+            <div><strong>Отправлено / ошибок:</strong> <span id="telegram-status-sent">—</span></div>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:12px;">Чтобы включить: создайте бота через <code>@BotFather</code> (получите токен), добавьте его в админ-чат/канал и впишите <code>botToken</code> и <code>chatId</code> в <code>auth-config.js</code> (блок <code>telegram</code>).</p>
       </div>
 
       <div class="panel" style="margin-top:18px;" id="admin-profile-ops" data-scene="catalog">
@@ -409,6 +419,7 @@
   </main>
 
   <script src="notify-email.js?v=20261201a"></script>
+  <script src="notify-telegram.js?v=20261202a"></script>
   <script src="marketplace-core.js"></script>
   <script src="site-common.js?v=20261201a"></script>
   <script src="visual-motion.js"></script>
@@ -968,6 +979,22 @@
         return '<span class="skill">' + escapeHtml(labels[item.id] || item.id) + '</span>';
       }).join("") || '<span class="muted">не настроены</span>';
       renderEmailStatus();
+      renderTelegramStatus();
+    }
+    function renderTelegramStatus() {
+      const modeEl = byId("telegram-status-mode");
+      const queueEl = byId("telegram-status-queue");
+      const sentEl = byId("telegram-status-sent");
+      if (!modeEl) return;
+      let stats = { total: 0, pending: 0, sent: 0, failed: 0 };
+      let configured = false;
+      try {
+        configured = !!(window.PalanartTelegram && window.PalanartTelegram.isConfigured());
+        stats = window.PalanartTelegram ? window.PalanartTelegram.getOutboxStats() : stats;
+      } catch (error) { /* ignore */ }
+      modeEl.textContent = configured ? "Бот настроен — отправка активна" : "Бот не подключён — сообщения в очереди";
+      queueEl.textContent = "всего " + stats.total + " · в ожидании " + stats.pending;
+      sentEl.textContent = stats.sent + " / " + stats.failed;
     }
     function renderEmailStatus() {
       const modeEl = byId("email-status-mode");

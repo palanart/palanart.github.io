@@ -1815,7 +1815,23 @@
     if (data.notifications.length > 500) data.notifications = data.notifications.slice(0, 500);
     saveDb(data);
     queueEmailForNotification(targetType, targetId, item.message, data);
+    queueTelegramForNotification(targetType, targetId, item.message, data);
     return item;
+  }
+
+  function queueTelegramForNotification(targetType, targetId, message, data) {
+    if (typeof window === "undefined" || !window.PalanartTelegram) return;
+    var label = targetType === "user" ? "Заказчик" : "Исполнитель";
+    var contact = null;
+    if (targetType === "user") {
+      var user = (data.users || []).find(function (u) { return u.id === targetId; });
+      contact = user ? (user.name || user.email) : null;
+    } else if (targetType === "artist") {
+      var artist = (data.artists || []).find(function (a) { return a.id === targetId; });
+      contact = artist ? (artist.name || artist.email) : null;
+    }
+    var prefix = contact ? ("[" + label + ": " + contact + "] ") : ("[" + label + "] ");
+    window.PalanartTelegram.queueTelegram(prefix + message, { targetType: targetType, targetId: targetId });
   }
 
   function queueEmailForNotification(targetType, targetId, message, data) {
