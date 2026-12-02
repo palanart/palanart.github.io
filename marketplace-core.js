@@ -576,15 +576,7 @@
     data.meta.schemaVersion = 6;
     data.dictionaries = normalizeDictionaries(data.dictionaries);
     localStorage.setItem(DB_KEY, JSON.stringify(data));
-    scheduleCloudSync("profiles");
-    scheduleCloudSync("leads");
-    scheduleCloudSync("quotes");
-    scheduleCloudSync("deals");
-    scheduleCloudSync("reviews");
-    scheduleCloudSync("boardPosts");
-    scheduleCloudSync("ads");
-    scheduleCloudSync("complaints");
-    scheduleCloudSync("notifications");
+    scheduleCloudSync();
     return data;
   }
 
@@ -2136,24 +2128,29 @@
     return admin.password === password;
   }
 
-  // ==================== SYNC С SUPABASE (облако) ====================
-  // localStorage остаётся основным хранилищем текущей сессии.
-  // Если таблицы Supabase созданы (supabase/schema.sql), данные дублируются в облако:
-  // заявка клиента видна исполнителю на другом устройстве, админке доступны общие данные.
-  // Если таблиц ещё нет (PGRST205) — sync тихо отключается до запуска схемы владельцем.
+  // ==================== SYNC С SUPABASE (облако — основная БД) ====================
+  // Облако (Supabase, таблицы palanart_*) — источник правды. localStorage —
+  // вспомогательный кеш текущей сессии: мгновенный отклик офлайн + буфер до
+  // синхронизации. Данные привязаны к реальным идентификаторам Supabase Auth
+  // (user_id = auth.users.id). Права проверяет RLS на сервере (schema.sql).
+  // Маппинг local_id (строковый id приложения) -> uuid облака хранится в
+  // localStorage, чтобы связывать FK (profile_id, lead_id, customer_user_id).
 
   var CLOUD_STATE = { ready: null, enabled: false, lastError: "" };
   var CLOUD_SYNC_DEBOUNCE = null;
+  var CLOUD_IDMAP_KEY = "palanart_cloud_id_map_v1";
+  // Порядок push важен: сначала родители (profiles), потом дети (leads/quotes/...).
+  var CLOUD_PUSH_ORDER = ["profiles", "leads", "quotes", "deals", "reviews", "boardPosts", "ads", "complaints", "notifications"];
   var CLOUD_TABLES = {
-    profiles: "profiles",
-    leads: "leads",
-    quotes: "quotes",
-    deals: "deals",
-    reviews: "reviews",
-    boardPosts: "board_posts",
-    ads: "ads",
-    complaints: "complaints",
-    notifications: "notifications"
+    profiles: "palanart_profiles",
+    leads: "palanart_leads",
+    quotes: "palanart_quotes",
+    deals: "palanart_deals",
+    reviews: "palanart_reviews",
+    boardPosts: "palanart_board_posts",
+    ads: "palanart_ads",
+    complaints: "palanart_complaints",
+    notifications: "palanart_notifications"
   };
 
   function cloudConfig() {
@@ -2195,12 +2192,215 @@
     }
   }
 
-  function cloudRowFor(item) {
-    const row = Object.assign({}, item);
-    row.updated_at = row.updatedAt || row.createdAt || new Date().toISOString();
+  // ---- Маппинг local_id -> uuid облака (для FK) ----
+  function loadIdMap() {
+    try {
+      const raw = localStorage.getItem(CLOUD_IDMAP_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return (parsed && typeof parsed === "object") ? parsed : {};
+    } catch (error) { return {}; }
+  }
+  function saveIdMap(map) {
+    try { localStorage.setItem(CLOUD_IDMAP_KEY, JSON.stringify(map)); } catch (error) { /* quota */ }
+  }
+  function cloudUuidFor(collection, localId) {
+    if (!localId) return null;
+    const map = loadIdMap();
+    return (map[collection] && map[collection][localId]) || null;
+  }
+  function rememberCloudId(collection, localId, uuid) {
+    if (!localId || !uuid) return;
+    const map = loadIdMap();
+    if (!map[collection]) map[collection] = {};
+    map[collection][localId] = uuid;
+    saveIdMap(map);
+  }
+
+  // ---- Привязка к Supabase Auth (user_id = auth.users.id) ----
+  function currentAuthUid() {
+    try {
+      const session = getSession();
+      return (session && session.authUserId) ? session.authUserId : null;
+    } catch (error) { return null; }
+  }
+  function authUidForLocalUser(localUserId, db) {
+    if (!localUserId) return null;
+    const user = (db.users || []).find(function (u) { return u.id === localUserId; });
+    return user ? (user.authUserId || null) : null;
+  }
+  function authUidForLocalArtist(localArtistId, db) {
+    if (!localArtistId) return null;
+    const artist = (db.artists || []).find(function (a) { return a.id === localArtistId; });
+    return artist ? (artist.authUserId || null) : null;
+  }
+  // Владелец карточки: сам профиль несёт authUserId либо ссылается на
+  // исполнителя (artistId), у которого хранится authUserId (п. 4).
+  function profileAuthUid(profile, db) {
+    if (profile && profile.authUserId) return profile.authUserId;
+    if (profile && profile.artistId) return authUidForLocalArtist(profile.artistId, db);
+    return null;
+  }
+
+  // ---- Мапперы локальный объект <-> строка облака ----
+  // Типизированные колонки нужны для RLS/индексов; весь объект дублируется в
+  // data jsonb, чтобы pull не терял поля без типизированной колонки.
+  function toRow(collection, item, db) {
+    const row = { local_id: item.id, data: item };
+    const ts = item.updatedAt || item.createdAt || new Date().toISOString();
+    row.updated_at = ts;
+    row.created_at = item.createdAt || ts;
+    if (collection === "profiles") {
+      row.user_id = profileAuthUid(item, db);
+      row.name = item.name || "";
+      row.full_name = item.name || "";
+      row.role = item.role || (Array.isArray(item.categories) && item.categories[0]) || "";
+      row.slug = item.slug || "";
+      row.category = Array.isArray(item.categories) ? item.categories.join(",") : (item.category || "");
+      row.city = item.city || "";
+      row.price_min = item.priceFrom != null ? Number(item.priceFrom) : (item.priceMin != null ? Number(item.priceMin) : null);
+      row.price_max = item.priceMax != null ? Number(item.priceMax) : null;
+      row.description = item.description || "";
+      row.phone = (item.contact && item.contact.phone) || item.phone || "";
+      row.email = (item.contact && item.contact.email) || item.email || "";
+      row.photo_url = (item.media && item.media.photo) || item.photo || "";
+      row.portfolio = Array.isArray(item.portfolio) ? item.portfolio : (item.media && item.media.gallery) || [];
+      row.videos = Array.isArray(item.videos) ? item.videos : (item.media && item.media.video) || [];
+      row.skills = Array.isArray(item.skills) ? item.skills : (Array.isArray(item.serviceFeatures) ? item.serviceFeatures : []);
+      row.languages = Array.isArray(item.languages) ? item.languages : [];
+      row.status = item.status || "pending";
+      row.is_vip = !!(item.vip || item.isVip);
+      row.vip_until = item.vipUntil || null;
+      row.featured = !!item.featured;
+      row.rating = item.rating != null ? Number(item.rating) : 0;
+      row.reviews_count = item.reviewsCount != null ? Number(item.reviewsCount) : 0;
+    } else if (collection === "leads") {
+      row.customer_user_id = authUidForLocalUser(item.userId, db);
+      row.profile_id = cloudUuidFor("profiles", item.profileId);
+      row.event_date = item.eventDate || null;
+      row.city = item.city || "";
+      row.budget_min = item.budgetMin != null ? Number(item.budgetMin) : null;
+      row.budget_max = item.budgetMax != null ? Number(item.budgetMax) : null;
+      row.event_type = item.eventType || "";
+      row.description = item.description || "";
+      row.contact_name = item.contactName || "";
+      row.contact_phone = item.contactPhone || "";
+      row.contact_email = item.contactEmail || "";
+      row.status = item.status || "new";
+    } else if (collection === "quotes") {
+      row.lead_id = cloudUuidFor("leads", item.leadId);
+      row.profile_id = cloudUuidFor("profiles", item.profileId);
+      row.amount = item.amount != null ? Number(item.amount) : null;
+      row.currency = item.currency || "RUB";
+      row.message = item.message || "";
+      row.status = item.status || "sent";
+    } else if (collection === "deals") {
+      row.lead_id = cloudUuidFor("leads", item.leadId);
+      row.quote_id = cloudUuidFor("quotes", item.quoteId);
+      row.profile_id = cloudUuidFor("profiles", item.profileId);
+      row.customer_user_id = authUidForLocalUser(item.userId, db);
+      row.amount = item.amount != null ? Number(item.amount) : null;
+      row.currency = item.currency || "RUB";
+      // БД: status check (status in ('active','completed','cancelled','disputed'))
+      row.status = item.status || "active";
+    } else if (collection === "reviews") {
+      row.profile_id = cloudUuidFor("profiles", item.profileId);
+      row.customer_user_id = authUidForLocalUser(item.userId, db);
+      row.deal_id = cloudUuidFor("deals", item.dealId);
+      row.author_name = item.authorName || "";
+      row.rating = item.rating != null ? Number(item.rating) : 0;
+      row.text = item.text || "";
+      row.featured = !!item.featured;
+      row.status = item.status || "published";
+    } else if (collection === "boardPosts") {
+      row.user_id = item.authUserId || authUidForLocalUser(item.userId, db);
+      row.title = item.title || "";
+      row.post_type = item.postType || "";
+      row.city = item.city || "";
+      row.description = item.description || "";
+      row.contact_info = item.contactInfo || "";
+      row.price = item.price != null ? Number(item.price) : null;
+      row.status = item.status || "pending";
+      row.expires_at = item.expiresAt || null;
+      row.replies = Array.isArray(item.replies) ? item.replies : [];
+    } else if (collection === "ads") {
+      row.slot = item.slot || "";
+      row.title = item.title || "";
+      row.image_url = item.imageUrl || "";
+      row.link_url = item.linkUrl || "";
+      row.description = item.description || "";
+      row.status = item.status || "active";
+      row.starts_at = item.startsAt || null;
+      row.ends_at = item.endsAt || null;
+      row.views = item.views != null ? Number(item.views) : 0;
+      row.clicks = item.clicks != null ? Number(item.clicks) : 0;
+    } else if (collection === "complaints") {
+      row.user_id = item.authUserId || authUidForLocalUser(item.userId, db);
+      row.type = item.type || "error";
+      row.subject = item.subject || "";
+      row.text = item.text || "";
+      row.contact = item.contact || "";
+      row.page = item.page || "";
+      row.status = item.status || "new";
+    } else if (collection === "notifications") {
+      row.user_id = item.authUserId || authUidForLocalUser(item.targetId, db);
+      // БД: role check (role in ('customer','artist')) — локальный 'user' мапим в 'customer'
+      row.role = item.targetType === "artist" ? "artist" : "customer";
+      row.message = item.message || "";
+      row.meta = item.meta || {};
+      row.read = !!item.read;
+    }
     return row;
   }
 
+  function fromRow(collection, row) {
+    let item = null;
+    if (row.data && typeof row.data === "object" && Object.keys(row.data).length) {
+      item = Object.assign({}, row.data);
+    } else {
+      item = rowToPlainObject(row);
+    }
+    item.id = row.local_id || (item && item.id) || row.id;
+    return item;
+  }
+
+  function rowToPlainObject(row) {
+    const item = {};
+    const map = [
+      ["name","name"],["slug","slug"],["city","city"],["description","description"],
+      ["phone","phone"],["email","email"],["status","status"],["message","message"],
+      ["text","text"],["title","title"],["subject","subject"],["contact","contact"],
+      ["page","page"],["currency","currency"],["authorName","author_name"],
+      ["eventType","event_type"],["postType","post_type"],["contactInfo","contact_info"],
+      ["contactName","contact_name"],["contactPhone","contact_phone"],["contactEmail","contact_email"]
+    ];
+    map.forEach(function (pair) { if (row[pair[1]] != null) item[pair[0]] = row[pair[1]]; });
+    // Боевая таблица хранит имя в full_name; локально это name.
+    if (row.full_name != null) { item.fullName = row.full_name; if (item.name == null) item.name = row.full_name; }
+    if (row.role != null) item.role = row.role;
+    const num = [
+      ["priceMin","price_min"],["priceMax","price_max"],["budgetMin","budget_min"],
+      ["budgetMax","budget_max"],["amount","amount"],["rating","rating"],
+      ["reviewsCount","reviews_count"],["price","price"],["views","views"],["clicks","clicks"]
+    ];
+    num.forEach(function (pair) { if (row[pair[1]] != null) item[pair[0]] = Number(row[pair[1]]); });
+    const bool = [["isVip","is_vip"],["featured","featured"],["read","read"]];
+    bool.forEach(function (pair) { if (row[pair[1]] != null) item[pair[0]] = !!row[pair[1]]; });
+    // Локальные алиасы: vip (из is_vip), priceFrom (из price_min).
+    if (item.vip == null && item.isVip != null) item.vip = item.isVip;
+    if (item.priceFrom == null && item.priceMin != null) item.priceFrom = item.priceMin;
+    if (row.category) item.categories = String(row.category).split(",").filter(Boolean);
+    if (row.skills) item.skills = row.skills;
+    if (row.languages) item.languages = row.languages;
+    if (row.portfolio) item.portfolio = row.portfolio;
+    if (row.videos) item.videos = row.videos;
+    if (row.replies) item.replies = row.replies;
+    if (row.meta) item.meta = row.meta;
+    if (row.created_at) item.createdAt = row.created_at;
+    if (row.updated_at) item.updatedAt = row.updated_at;
+    return item;
+  }
+
+  // ---- Push (upsert по local_id) ----
   async function syncCollectionToCloud(collectionKey) {
     if (!CLOUD_STATE.enabled) return;
     const table = CLOUD_TABLES[collectionKey];
@@ -2208,26 +2408,41 @@
     const db = getDb();
     const rows = Array.isArray(db[collectionKey]) ? db[collectionKey] : [];
     if (!rows.length) return;
-    const payload = rows.map(cloudRowFor);
-    const result = await cloudFetch(table + "?on_conflict=id", {
+    const payload = rows.map(function (item) { return toRow(collectionKey, item, db); });
+    const result = await cloudFetch(table + "?on_conflict=local_id&select=id,local_id", {
       method: "POST",
       body: JSON.stringify(payload)
     });
     if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
       CLOUD_STATE.enabled = false;
       CLOUD_STATE.lastError = "table-missing:" + table;
+      return;
+    }
+    if (result.ok && Array.isArray(result.body)) {
+      result.body.forEach(function (row) {
+        if (row && row.local_id && row.id) rememberCloudId(collectionKey, row.local_id, row.id);
+      });
     }
   }
 
-  function scheduleCloudSync(collectionKey) {
-    if (!CLOUD_TABLES[collectionKey]) return;
+  async function syncAllToCloud() {
+    if (!CLOUD_STATE.enabled) return;
+    for (let i = 0; i < CLOUD_PUSH_ORDER.length; i++) {
+      const key = CLOUD_PUSH_ORDER[i];
+      await syncCollectionToCloud(key).catch(function () {});
+      if (!CLOUD_STATE.enabled) break;
+    }
+  }
+
+  function scheduleCloudSync() {
     if (CLOUD_STATE.ready === false) return;
     if (CLOUD_SYNC_DEBOUNCE) clearTimeout(CLOUD_SYNC_DEBOUNCE);
     CLOUD_SYNC_DEBOUNCE = setTimeout(function () {
-      syncCollectionToCloud(collectionKey).catch(function () {});
+      syncAllToCloud().catch(function () {});
     }, 1500);
   }
 
+  // ---- Pull (облако -> кеш) ----
   async function pullCollectionFromCloud(collectionKey) {
     if (!CLOUD_STATE.enabled) return null;
     const table = CLOUD_TABLES[collectionKey];
@@ -2243,16 +2458,17 @@
     if (!Array.isArray(local)) return false;
     let changed = false;
     rows.forEach(function (row) {
-      if (!row || !row.id) return;
-      const index = local.findIndex(function (item) { return item.id === row.id; });
-      const remoteTime = new Date(row.updated_at || row.createdAt || 0).getTime();
+      if (!row || !row.local_id) return;
+      rememberCloudId(collectionKey, row.local_id, row.id);
+      const index = local.findIndex(function (item) { return item.id === row.local_id; });
+      const remoteTime = new Date(row.updated_at || row.created_at || 0).getTime();
       if (index === -1) {
-        local.push(row);
+        local.push(fromRow(collectionKey, row));
         changed = true;
       } else {
         const localTime = new Date(local[index].updatedAt || local[index].createdAt || 0).getTime();
         if (remoteTime > localTime) {
-          local[index] = row;
+          local[index] = fromRow(collectionKey, row);
           changed = true;
         }
       }
@@ -2269,20 +2485,22 @@
     }
     CLOUD_STATE.ready = true;
     CLOUD_STATE.enabled = true;
-    const probe = await cloudFetch("profiles?select=id&limit=1");
+    const probe = await cloudFetch("palanart_profiles?select=id&limit=1");
     if (probe.status === 404 || (probe.body && probe.body.code === "PGRST205")) {
       CLOUD_STATE.enabled = false;
       CLOUD_STATE.lastError = "tables-missing";
       return CLOUD_STATE;
     }
     if (probe.ok) {
-      Object.keys(CLOUD_TABLES).forEach(function (collectionKey) {
-        pullCollectionFromCloud(collectionKey).then(function (rows) {
+      // Сначала pull (заполняем кеш + id-маппинг), затем push локальных изменений.
+      await Promise.all(Object.keys(CLOUD_TABLES).map(function (collectionKey) {
+        return pullCollectionFromCloud(collectionKey).then(function (rows) {
           if (rows && mergeCloudRows(getDb(), collectionKey, rows)) {
             saveDb(getDb());
           }
         }).catch(function () {});
-      });
+      }));
+      syncAllToCloud().catch(function () {});
     }
     return CLOUD_STATE;
   }

@@ -1,10 +1,10 @@
 (function () {
   "use strict";
-  // PALANART Telegram notifications.
-  // Works on a static site: keeps a durable outbox in localStorage and sends
-  // through the Telegram Bot API when the owner configures a bot in
-  // auth-config.js (telegram: { botToken, chatId }).
-  // Until then, messages are queued (never lost) and in-app notifications still fire.
+  // PALANART Telegram notifications (п. 8: секрет бота НЕ в публичном JS).
+  // Очередь (outbox) хранится в localStorage; отправка — через Edge Function
+  // "notify-telegram" (Supabase), где TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID
+  // лежат в Supabase Secrets. В браузере остаётся только публичный anon-ключ.
+  // Пока функция не задеплоена — сообщения копятся в очереди и не теряются.
   var OUTBOX_KEY = "palan_telegram_outbox_v1";
   var DEDUPE_WINDOW_MS = 15 * 60 * 1000; // 15 min
   var MAX_ATTEMPTS = 3;
@@ -24,9 +24,20 @@
     } catch (e) { /* ignore quota */ }
   }
 
+  function getBaseUrl() {
+    var cfg = (typeof window !== "undefined" && window.PalanartAuthConfig) ? window.PalanartAuthConfig : null;
+    return (cfg && cfg.supabaseUrl) ? cfg.supabaseUrl : "https://oimwiyncaxffcijqtmzf.supabase.co";
+  }
+
+  function getAnonKey() {
+    var cfg = (typeof window !== "undefined" && window.PalanartAuthConfig) ? window.PalanartAuthConfig : null;
+    return (cfg && cfg.supabaseAnonKey) ? cfg.supabaseAnonKey : "";
+  }
+
   function getConfig() {
-    var cfg = (typeof window !== "undefined" && window.PalanartAuthConfig) ? window.PalanartAuthConfig.telegram : null;
-    return (cfg && cfg.botToken && cfg.chatId) ? cfg : null;
+    // «Настроен» = Edge Function задеплоена (проверяется при flush).
+    // Локальных секретов больше нет — только URL проекта.
+    return { url: getBaseUrl() };
   }
 
   function queueTelegram(text, meta) {
@@ -57,30 +68,36 @@
     if (!cfg) return { sent: 0, skipped: true };
     var items = getOutbox();
     var sent = 0;
+    var deployed = null; // кэш статуса деплоя функции на время flush
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
       if (item.status !== "pending" && item.status !== "failed") continue;
       if (item.attempts >= MAX_ATTEMPTS) { item.status = "failed"; continue; }
       item.attempts += 1;
       try {
-        var response = await fetch("https://api.telegram.org/bot" + cfg.botToken + "/sendMessage", {
+        var response = await fetch(cfg.url + "/functions/v1/notify-telegram", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: cfg.chatId,
-            text: item.text,
-            disable_web_page_preview: true
-          })
+          headers: {
+            "Content-Type": "application/json",
+            "apikey": getAnonKey(),
+            "Authorization": "Bearer " + getAnonKey()
+          },
+          body: JSON.stringify({ text: item.text, meta: item.meta })
         });
         var body = null;
         try { body = await response.json(); } catch (parseError) { /* ignore */ }
+        if (response.status === 503 || response.status === 404) {
+          deployed = false;
+          item.status = "pending"; // функция ещё не задеплоена — не тратим попытки
+          break;
+        }
         if (response.ok && body && body.ok) {
           item.status = "sent";
           item.sentAt = new Date().toISOString();
           sent += 1;
         } else {
           item.status = "failed";
-          item.lastError = (body && body.description) ? String(body.description) : ("HTTP " + response.status);
+          item.lastError = (body && (body.error || body.message)) ? String(body.error || body.message) : ("HTTP " + response.status);
         }
       } catch (err) {
         item.status = "failed";
@@ -88,7 +105,7 @@
       }
     }
     saveOutbox(items);
-    return { sent: sent, skipped: false };
+    return { sent: sent, skipped: false, deployed: deployed };
   }
 
   function getOutboxStats() {

@@ -37,6 +37,11 @@
       identity_already_exists: "Этот способ входа уже связан с другим аккаунтом. Войдите в него или обратитесь в поддержку.",
       user_banned: "Доступ к аккаунту ограничен. Обратитесь в поддержку."
     };
+    // SMTP-сбой на стороне Supabase (500): аккаунт создан, но письмо не ушло.
+    var rawMsg = String((error && (error.message || error.msg)) || "");
+    if (error && error.code === "unexpected_failure" && /confirmation email|sending/i.test(rawMsg)) {
+      return "Аккаунт создан, но письмо с подтверждением не удалось отправить. Попробуйте ещё раз или обратитесь в поддержку.";
+    }
     return messages[error && error.code] || (error && error.safeMessage) || networkMessage;
   }
   async function request(input, init) {

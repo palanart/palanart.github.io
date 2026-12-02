@@ -17,13 +17,11 @@
       serviceId: "",
       templateId: ""
     },
-    // Telegram notifications (item 48). Owner: create a bot via @BotFather,
-    // get its token, and the chat_id of the admin channel/chat that should
-    // receive marketplace alerts. Until both are set, messages are queued
-    // locally and never lost.
+    // Telegram notifications (п. 8): секрет бота НЕ здесь, а в Supabase
+    // Secrets Edge Function "notify-telegram" (TELEGRAM_BOT_TOKEN,
+    // TELEGRAM_CHAT_ID). В публичном JS остаётся только URL проекта.
     telegram: {
-      botToken: "",
-      chatId: ""
+      enabled: true
     },
     socialProviders: [
       { id: "google", label: "Google" },

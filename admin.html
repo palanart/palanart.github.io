@@ -256,7 +256,7 @@
             <div><strong>Отправлено / ошибок:</strong> <span id="telegram-status-sent">—</span></div>
           </div>
         </div>
-        <p class="muted" style="margin-top:12px;">Чтобы включить: создайте бота через <code>@BotFather</code> (получите токен), добавьте его в админ-чат/канал и впишите <code>botToken</code> и <code>chatId</code> в <code>auth-config.js</code> (блок <code>telegram</code>).</p>
+        <p class="muted" style="margin-top:12px;">Чтобы включить: создайте бота через <code>@BotFather</code> (получите токен) и добавьте его в админ-чат/канал. Затем задайте секреты Edge Function: <code>supabase secrets set TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...</code> и задеплойте <code>notify-telegram</code> (код в <code>supabase/functions/notify-telegram/</code>). Секрет бота хранится в Supabase Secrets, а не в публичном JS.</p>
       </div>
 
       <div class="panel" style="margin-top:18px;" id="admin-profile-ops" data-scene="catalog">
