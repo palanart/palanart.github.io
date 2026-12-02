@@ -410,7 +410,7 @@
           <select id="filter-category"></select>
         </label>
         <label>Город
-          <input id="filter-city" type="text" list="city-options" placeholder="Чебоксары">
+          <select id="filter-city"><option value="">Все города</option></select>
         </label>
         <label>Бюджет до
           <input id="filter-price" type="number" min="0" placeholder="80000">
@@ -753,8 +753,14 @@
         <a class="social-icon-link" href="add-host.html"><span><strong>Добавить профиль</strong><small>быстрый вход для исполнителя</small></span></a>
       </div>
     </div>
+    <div class="footer-legal">
+      <a href="privacy.html">Политика конфиденциальности</a>
+      <span>·</span>
+      <a href="terms.html">Правила использования</a>
+    </div>
   </footer>
 
+  <script src="notify-email.js?v=20261201a"></script>
   <script src="marketplace-core.js"></script>
   <script src="site-common.js?v=20261201a"></script>
   <script src="visual-motion.js"></script>
@@ -893,6 +899,15 @@
       const categories = MarketplaceStore.getDictionaries().categories;
       byId("filter-category").innerHTML = '<option value="">Все категории</option>' + categories.map(function (category) {
         return '<option value="' + category.id + '">' + category.label + '</option>';
+      }).join("");
+    }
+    function renderCityFilter() {
+      const cities = MarketplaceStore.getDictionaries().cities;
+      const select = byId("filter-city");
+      if (!select) return;
+      const names = cities.map(function (item) { return typeof item === "string" ? item : (item.name || item.label || ""); }).filter(Boolean);
+      select.innerHTML = '<option value="">Все города</option>' + names.map(function (name) {
+        return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
       }).join("");
     }
     function getFilters() {
@@ -1185,6 +1200,7 @@
       }
     })();
     renderCategoryFilter();
+    renderCityFilter();
     renderAdSlots();
     renderHeroStats();
     renderCatalog();

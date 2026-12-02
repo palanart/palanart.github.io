@@ -1078,16 +1078,31 @@
     db.leads.unshift(lead);
     if (profile) {
       profile.stats.leadCount = Number(profile.stats.leadCount || 0) + 1;
+      notify("artist", lead.artistId, "Новая заявка: " + (lead.customerName || "клиент") + " · " + (lead.eventDate || "без даты") + (lead.budget ? " · бюджет " + lead.budget.toLocaleString("ru-RU") + " ₽" : ""), { leadId: lead.id }, db);
+    } else {
+      notify("admin", "all", "Новая заявка без привязки к исполнителю: " + (lead.customerName || "клиент"), { leadId: lead.id }, db);
     }
     saveDb(db);
     return lead;
   }
+
+  var LEAD_STATUS_MESSAGES = {
+    in_progress: "Заявка в работе",
+    quoted: "Исполнитель прислал предложение",
+    accepted: "Предложение принято, переходим к деталям",
+    booked: "Сделка подтверждена",
+    done: "Сделка завершена",
+    cancelled: "Заявка отменена"
+  };
 
   function updateLeadStatus(id, status) {
     const db = getDb();
     const lead = db.leads.find(function (item) { return item.id === id; });
     if (!lead) return null;
     lead.status = status;
+    const text = LEAD_STATUS_MESSAGES[status] || ("Статус заявки: " + status);
+    if (lead.userId) notify("user", lead.userId, text + " · " + (lead.profileName || ""), { leadId: lead.id }, db);
+    if (lead.artistId) notify("artist", lead.artistId, text + " · " + (lead.customerName || "клиент"), { leadId: lead.id }, db);
     saveDb(db);
     return lead;
   }
@@ -1200,6 +1215,7 @@
         createdAt: new Date().toISOString()
       });
     }
+    if (lead.userId) notify("user", lead.userId, "Исполнитель прислал предложение: " + (quote.packageName || "пакет") + " на " + Number(quote.amount).toLocaleString("ru-RU") + " ₽", { leadId: lead.id, quoteId: quote.id }, db);
     saveDb(db);
     return { ok: true, quote: quote, deal: deal };
   }
@@ -1239,6 +1255,9 @@
         const nextCount = Number(profile.stats.bookingCount || 1);
         profile.stats.avgTicket = Math.round(((Number(profile.stats.avgTicket || 0) * Math.max(nextCount - 1, 0)) + Number(quote.amount || 0)) / nextCount);
       }
+      notify("artist", quote.artistId, "Предложение принято заказчиком — сделка подтверждена на " + Number(quote.amount).toLocaleString("ru-RU") + " ₽", { leadId: quote.leadId, quoteId: quote.id }, db);
+    } else if (status === "rejected") {
+      notify("artist", quote.artistId, "Предложение отклонено заказчиком", { leadId: quote.leadId, quoteId: quote.id }, db);
     }
     saveDb(db);
     return quote;
@@ -1315,6 +1334,7 @@
       contactName: (payload.contactName || "").trim(),
       contactInfo: (payload.contactInfo || "").trim(),
       replies: Array.isArray(payload.replies) ? payload.replies : [],
+      status: (getDb().settings.moderationMode || "auto") === "auto" ? "approved" : "pending",
       createdAt: new Date().toISOString()
     };
     db.boardPosts.unshift(post);
@@ -1326,8 +1346,22 @@
     const settings = filter || {};
     return getDb().boardPosts.filter(function (post) {
       if (settings.postType && post.postType !== settings.postType) return false;
+      if (settings.status && post.status !== settings.status) return false;
+      if (!settings.includePending && post.status === "pending") return false;
+      if (!settings.includeHidden && post.status === "hidden") return false;
+      if (settings.city && String(post.city || "").toLowerCase() !== String(settings.city).toLowerCase()) return false;
       return true;
     });
+  }
+
+  function setBoardPostStatus(postId, status) {
+    const db = getDb();
+    const post = db.boardPosts.find(function (item) { return item.id === postId; });
+    if (!post) return { ok: false, message: "Объявление не найдено." };
+    post.status = status;
+    saveDb(db);
+    logAdminAction("board", "Статус объявления «" + post.title + "» → " + status);
+    return { ok: true, post: post };
   }
 
   function getBoardPostsForOwner(authorType, authorId) {
@@ -1765,9 +1799,9 @@
 
   // ==================== УВЕДОМЛЕНИЯ (внутри платформы) ====================
 
-  function notify(targetType, targetId, message, meta) {
-    const db = getDb();
-    if (!Array.isArray(db.notifications)) db.notifications = [];
+  function notify(targetType, targetId, message, meta, db) {
+    const data = db || getDb();
+    if (!Array.isArray(data.notifications)) data.notifications = [];
     const item = {
       id: newId("ntf"),
       targetType: targetType || "user",
@@ -1777,10 +1811,25 @@
       read: false,
       createdAt: new Date().toISOString()
     };
-    db.notifications.unshift(item);
-    if (db.notifications.length > 500) db.notifications = db.notifications.slice(0, 500);
-    saveDb(db);
+    data.notifications.unshift(item);
+    if (data.notifications.length > 500) data.notifications = data.notifications.slice(0, 500);
+    saveDb(data);
+    queueEmailForNotification(targetType, targetId, item.message, data);
     return item;
+  }
+
+  function queueEmailForNotification(targetType, targetId, message, data) {
+    if (typeof window === "undefined" || !window.PalanartEmail) return;
+    var email = null;
+    if (targetType === "user") {
+      var user = (data.users || []).find(function (u) { return u.id === targetId; });
+      email = user ? user.email : null;
+    } else if (targetType === "artist") {
+      var artist = (data.artists || []).find(function (a) { return a.id === targetId; });
+      email = artist ? artist.email : null;
+    }
+    if (!email) return;
+    window.PalanartEmail.queueEmail(email, "Palanart: " + message, message);
   }
 
   function getNotificationsForOwner(ownerType, ownerId) {
@@ -2289,6 +2338,7 @@
     respondToOrder: respondToOrder,
     createBoardPost: createBoardPost,
     getBoardPosts: getBoardPosts,
+    setBoardPostStatus: setBoardPostStatus,
     getBoardPostsForOwner: getBoardPostsForOwner,
     replyToBoardPost: replyToBoardPost,
     createReview: createReview,

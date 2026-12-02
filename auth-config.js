@@ -7,6 +7,16 @@
     supabaseAnonKey: "sb_publishable_qosHXZ_Op8I8JThZAHathg_oVbAGhNy",
     // Enable after SMTP and the exact confirmation/recovery redirects are verified.
     emailConfirmationReady: false,
+    // Email notifications (free EmailJS plan, up to 200 emails/month).
+    // Owner: create a free account at https://www.emailjs.com, add an SMTP
+    // service and a template with variables {{to_email}}, {{subject}}, {{message}}.
+    // Until keys are set, emails are queued locally and never lost.
+    email: {
+      provider: "emailjs",
+      publicKey: "",
+      serviceId: "",
+      templateId: ""
+    },
     socialProviders: [
       { id: "google", label: "Google" },
       { id: "telegram", label: "Telegram" }, { id: "vk", label: "VK ID" },

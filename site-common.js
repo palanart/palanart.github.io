@@ -118,4 +118,16 @@
   } else {
     buildReportWidget();
   }
+
+  // Flush queued email notifications (no-op until EmailJS keys are configured).
+  function flushEmails() {
+    if (window.PalanartEmail && window.PalanartEmail.isConfigured()) {
+      window.PalanartEmail.flushEmailOutbox().catch(function () {});
+    }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", flushEmails);
+  } else {
+    setTimeout(flushEmails, 800);
+  }
 })();

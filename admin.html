@@ -237,6 +237,16 @@
           </div>
         </div>
         <p class="muted" style="margin-top:12px;">Конфигурация чтения: <code>auth-config.js</code> (задеплоенный файл). Секреты провайдеров (client_id/secret) хранятся в Supabase Edge Functions — в браузере их не видно. Чтобы включить соцвход, владелец добавляет секреты в Supabase Dashboard → Edge Functions → Secrets.</p>
+
+        <div class="section-head" style="margin-top:20px;"><div><h2>Email-уведомления</h2><p class="muted">Очередь писем по заявкам и сделкам. Бесплатный EmailJS (до 200 писем/мес). Пока ключи не заданы — письма копятся в очереди и не теряются.</p></div></div>
+        <div id="email-status-panel" class="detail-box">
+          <div class="detail-stack" style="margin-top:0;">
+            <div><strong>Статус:</strong> <span id="email-status-mode">—</span></div>
+            <div><strong>Очередь:</strong> <span id="email-status-queue">—</span></div>
+            <div><strong>Отправлено / ошибок:</strong> <span id="email-status-sent">—</span></div>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:12px;">Чтобы включить отправку: создайте бесплатный аккаунт на <code>emailjs.com</code>, добавьте SMTP-сервис и шаблон с переменными <code>{{to_email}}</code>, <code>{{subject}}</code>, <code>{{message}}</code>, затем впишите publicKey/serviceId/templateId в <code>auth-config.js</code>.</p>
       </div>
 
       <div class="panel" style="margin-top:18px;" id="admin-profile-ops" data-scene="catalog">
@@ -249,6 +259,8 @@
           <div class="section-head"><div><h2>Запросы и предложения</h2><p class="muted">Сводка по входящим запросам, сервисным кейсам и отправленным предложениям.</p></div></div>
           <div id="leads-list" class="table-list"></div>
           <div id="quotes-list" class="table-list" style="margin-top:14px;"></div>
+          <div class="section-head" style="margin-top:20px;"><div><h2>Модерация объявлений</h2><p class="muted">Доска объявлений: одобрение, скрытие и удаление постов. В режиме «ручная модерация» новые посты появляются здесь как «на проверке».</p></div></div>
+          <div id="admin-board-list" class="table-list"></div>
         </div>
         <div class="panel">
           <div class="section-head"><div><h2>Отзывы</h2><p class="muted">Управление отзывами и выделенными отзывами в публичных профилях артистов.</p></div></div>
@@ -396,6 +408,7 @@
     </section>
   </main>
 
+  <script src="notify-email.js?v=20261201a"></script>
   <script src="marketplace-core.js"></script>
   <script src="site-common.js?v=20261201a"></script>
   <script src="visual-motion.js"></script>
@@ -656,6 +669,25 @@
       byId("quotes-list").innerHTML = quotes.length ? quotes.map(function (quote) {
         return '<div class="table-row"><div><strong>' + escapeHtml(quote.packageName || "Предложение") + '</strong><div class="muted">' + escapeHtml((MarketplaceStore.getLeadById(quote.leadId) || {}).customerName || "") + '</div></div><div>' + Number(quote.amount || 0).toLocaleString("ru-RU") + ' ₽</div><div>' + quote.depositPercent + '%</div><div><span class="badge accent">' + escapeHtml(statusLabel(quote.status)) + '</span></div><div></div></div>';
       }).join("") : '<div class="empty">Пока нет предложений.</div>';
+      renderBoardModeration();
+    }
+    function renderBoardModeration() {
+      const box = byId("admin-board-list");
+      if (!box) return;
+      const posts = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true });
+      const statusBadge = function (status) {
+        if (status === "pending") return '<span class="badge warn">На проверке</span>';
+        if (status === "hidden") return '<span class="badge">Скрыто</span>';
+        return '<span class="badge gold">Опубликовано</span>';
+      };
+      box.innerHTML = posts.length ? posts.map(function (post) {
+        const typeLabel = post.postType === "request" ? "Запрос" : "Предложение";
+        const author = post.authorType === "artist" ? "Исполнитель" : "Заказчик";
+        return '<div class="table-row"><div><strong>' + escapeHtml(post.title) + '</strong><div class="muted">' + typeLabel + ' · ' + author + ' · ' + escapeHtml(post.city || "") + ' · ' + (post.createdAt || "").slice(0, 10) + '</div></div><div>' + escapeHtml(post.budget || "—") + '</div><div>' + statusBadge(post.status) + '</div><div class="inline-actions">' +
+          (post.status !== "approved" ? '<button class="primary-btn" type="button" onclick="moderateBoardPost(\'' + post.id + '\', \'approved\')">Одобрить</button>' : '') +
+          (post.status !== "hidden" ? '<button class="ghost-btn" type="button" onclick="moderateBoardPost(\'' + post.id + '\', \'hidden\')">Скрыть</button>' : '<button class="ghost-btn" type="button" onclick="moderateBoardPost(\'' + post.id + '\', \'approved\')">Вернуть</button>') +
+          '</div></div>';
+      }).join("") : '<div class="empty">На доске объявлений пока пусто.</div>';
     }
     function renderReviews() {
       const reviews = MarketplaceStore.getDb().reviews;
@@ -841,6 +873,7 @@
     window.toggleHidden = function (profileId) { const profile = MarketplaceStore.getProfileById(profileId); MarketplaceStore.updateProfile(profileId, { hidden: !profile.hidden }); renderDashboard(); };
     window.toggleFeatured = function (profileId) { const profile = MarketplaceStore.getProfileById(profileId); MarketplaceStore.updateProfile(profileId, { featured: !profile.featured, planId: !profile.featured ? "featured" : profile.planId }); renderDashboard(); };
     window.toggleReviewFeature = function (reviewId) { MarketplaceStore.toggleFeaturedReview(reviewId); renderDashboard(); };
+    window.moderateBoardPost = function (postId, status) { const result = MarketplaceStore.setBoardPostStatus(postId, status); if (result.ok) { showMessage("admin-message", "Объявление: " + (status === "approved" ? "одобрено." : status === "hidden" ? "скрыто." : "статус обновлён."), "success"); } renderDashboard(); };
     window.advanceAdminReleaseStatus = function (releaseId) {
       const release = MarketplaceStore.getDb().releases.find(function (item) { return item.id === releaseId; });
       if (!release) return;
@@ -934,6 +967,22 @@
       provEl.innerHTML = providers.map(function (item) {
         return '<span class="skill">' + escapeHtml(labels[item.id] || item.id) + '</span>';
       }).join("") || '<span class="muted">не настроены</span>';
+      renderEmailStatus();
+    }
+    function renderEmailStatus() {
+      const modeEl = byId("email-status-mode");
+      const queueEl = byId("email-status-queue");
+      const sentEl = byId("email-status-sent");
+      if (!modeEl) return;
+      let stats = { total: 0, pending: 0, sent: 0, failed: 0 };
+      let configured = false;
+      try {
+        configured = !!(window.PalanartEmail && window.PalanartEmail.isConfigured());
+        stats = window.PalanartEmail ? window.PalanartEmail.getOutboxStats() : stats;
+      } catch (error) { /* ignore */ }
+      modeEl.textContent = configured ? "EmailJS настроен — отправка активна" : "Ключи не заданы — письма в очереди";
+      queueEl.textContent = "всего " + stats.total + " · в ожидании " + stats.pending;
+      sentEl.textContent = stats.sent + " / " + stats.failed;
     }
     renderAuthStatus();
     byId("royalty-form").addEventListener("submit", function (event) {

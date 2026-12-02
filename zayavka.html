@@ -35,6 +35,7 @@
     <div id="lead-message"></div>
     <form id="lead-form" class="panel">
       <input name="mode" type="hidden" value="lead">
+      <input name="website" type="text" class="hp-field" tabindex="-1" autocomplete="off" aria-hidden="true" placeholder="Оставьте это поле пустым">
       <p class="muted" style="margin-top:0">Всего 4 обязательных поля. Остальные детали можно обсудить с исполнителем после заявки.</p>
       <div class="form-grid">
         <label>Ваше имя<input name="customerName" type="text" autocomplete="name" required></label>
@@ -93,6 +94,10 @@
     <option value="Омск"></option>
     <option value="Тюмень"></option>
   </datalist>
+  <script src="notify-email.js?v=20261201a"></script>
+  <style>
+    .hp-field { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  </style>
   <script src="marketplace-core.js"></script>
   <script src="site-common.js?v=20261201a"></script>
   <script>
@@ -143,6 +148,24 @@
     document.getElementById("lead-form").addEventListener("submit", function (event) {
       event.preventDefault();
       const payload = Object.fromEntries(new FormData(event.target).entries());
+      // Anti-spam: honeypot filled by bots -> silently accept and stop.
+      if (payload.website) {
+        document.getElementById("lead-message").innerHTML = '<div class="message success">Заявка отправлена.</div>';
+        event.target.reset();
+        return;
+      }
+      // Rate limit: no more than 3 submissions per 10 minutes.
+      const rlKey = "palan_lead_rl";
+      const now = Date.now();
+      let stamps = [];
+      try { stamps = JSON.parse(localStorage.getItem(rlKey) || "[]"); } catch (e) { stamps = []; }
+      stamps = stamps.filter(function (t) { return now - t < 10 * 60 * 1000; });
+      if (stamps.length >= 3) {
+        document.getElementById("lead-message").innerHTML = '<div class="message error">Слишком много заявок за короткое время. Попробуйте ещё раз через 10 минут.</div>';
+        return;
+      }
+      stamps.push(now);
+      localStorage.setItem(rlKey, JSON.stringify(stamps));
       payload.userId = user ? user.id : null;
       payload.profileId = profile ? profile.id : null;
       payload.profileName = profile ? profile.name : "Общий запрос";

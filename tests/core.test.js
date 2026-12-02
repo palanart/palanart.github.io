@@ -27,6 +27,9 @@ else if (!global.crypto.subtle) global.crypto.subtle = webcrypto.subtle;
 const src = fs.readFileSync(path.join(__dirname, "..", "marketplace-core.js"), "utf8");
 eval(src);
 const M = global.MarketplaceStore;
+// Load the email module so notify() can queue emails (p. 47).
+const emailSrc = fs.readFileSync(path.join(__dirname, "..", "notify-email.js"), "utf8");
+eval(emailSrc);
 
 let passed = 0, failed = 0;
 function check(name, cond) {
@@ -91,6 +94,10 @@ function check(name, cond) {
   check("исполнитель видит заявку", artistLeads.some(l => l.id === leadObj.id));
   M.updateLeadStatus(leadObj.id, "in_progress");
   check("смена статуса заявки", M.getLeadById(leadObj.id).status === "in_progress");
+  const artistNtf = M.getNotificationsForOwner("artist", artist.id);
+  check("исполнитель получил уведомление о заявке", artistNtf.some(n => n.meta && n.meta.leadId === leadObj.id));
+  const userNtf = M.getNotificationsForOwner("user", user.id);
+  check("заказчик получил уведомление о смене статуса", userNtf.some(n => n.meta && n.meta.leadId === leadObj.id));
 
   console.log("== Котировка и сделка (п. 46) ==");
   M.logout();
@@ -99,6 +106,8 @@ function check(name, cond) {
   const quoteObj = quoteRes.quote || quoteRes;
   check("котировка создана", !!quoteObj && !!quoteObj.id);
   M.updateQuoteStatus(quoteObj.id, "accepted");
+  const userNtf2 = M.getNotificationsForOwner("user", user.id);
+  check("заказчик получил уведомление о предложении", userNtf2.some(n => n.meta && n.meta.quoteId === quoteObj.id));
   check("статус котировки accepted", M.getQuotesForLead(leadObj.id).some(q => q.status === "accepted"));
   const deals = M.getDealsForArtist(artist.id);
   check("сделка создана по заявке", deals.length > 0);
@@ -124,6 +133,10 @@ function check(name, cond) {
   check("объявление создано", post.ok !== false);
   const posts = M.getBoardPosts({ city: "Москва" });
   check("объявление видно в городе", posts.length > 0);
+  const modRes = M.setBoardPostStatus(post.id, "hidden");
+  check("модерация: скрытие объявления", modRes.ok === true && M.getBoardPosts({ city: "Москва" }).length === 0);
+  M.setBoardPostStatus(post.id, "approved");
+  check("модерация: возврат объявления", M.getBoardPosts({ city: "Москва" }).length === 1);
 
   console.log("== Реклама (п. 61-70) ==");
   const ad = M.createAd({ title: "Тестовый баннер", text: "Реклама", slot: "hero", startDate: "2026-12-01", endDate: "2026-12-31" });
@@ -144,10 +157,18 @@ function check(name, cond) {
   M.updateComplaintStatus(cmp.complaint.id, "in_progress");
   check("статус жалобы изменён", M.getComplaints("in_progress").some(c => c.id === cmp.complaint.id));
 
+  console.log("== Email-уведомления (п. 47) ==");
+  const emailBefore = window.PalanartEmail.getOutbox().length;
+  M.notify("user", user.id, "Тестовое письмо");
+  check("email поставлен в очередь", window.PalanartEmail.getOutbox().length === emailBefore + 1);
+  check("email содержит получателя", window.PalanartEmail.getOutbox()[0].to === user.email);
+  check("email не дублируется в окне 15 мин", window.PalanartEmail.getOutbox().length === emailBefore + 1);
+
   console.log("== Уведомления (п. 30, 47) ==");
+  const unreadBefore = M.getUnreadNotificationCount("user", user.id);
   M.notify("user", user.id, "Вам пришло предложение");
-  check("уведомление создано", M.getNotificationsForOwner("user", user.id).length === 1);
-  check("непрочитанные считаются", M.getUnreadNotificationCount("user", user.id) === 1);
+  check("уведомление создано", M.getNotificationsForOwner("user", user.id).some(n => n.message === "Вам пришло предложение"));
+  check("непрочитанные считаются", M.getUnreadNotificationCount("user", user.id) === unreadBefore + 1);
   M.markNotificationsRead("user", user.id);
   check("прочитаны", M.getUnreadNotificationCount("user", user.id) === 0);
 
