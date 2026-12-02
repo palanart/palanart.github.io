@@ -1322,7 +1322,7 @@
       description: (payload.description || "").trim(),
       category: (payload.category || "").trim(),
       city: (payload.city || "").trim(),
-      budget: (payload.budget || "").trim(),
+      budget: String(payload.budget == null ? "" : payload.budget).trim(),
       contactName: (payload.contactName || "").trim(),
       contactInfo: (payload.contactInfo || "").trim(),
       replies: Array.isArray(payload.replies) ? payload.replies : [],
