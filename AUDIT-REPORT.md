@@ -12,8 +12,9 @@
 - **Модерация объявлений** (п. 67): setBoardPostStatus, панель в admin.html, статус по settings.moderationMode.
 - **Трекинг рекламы** (п. 69): trackAdEvent (просмотры/клики) + статистика в админке.
 - **Юридические документы** (п. 95): privacy.html, terms.html, ссылки в футере, стили, sitemap.xml обновлён.
-- **Тесты**: tests/core.test.js — 72/72 пройдено (было 64). Синтаксис всех JS + inline-скриптов — OK.
+- **Тесты**: tests/core.test.js — 75/75 пройдено (было 64). Синтаксис всех JS + inline-скриптов — OK.
 - **Сообщение соцвхода** (п. 13–17): при 503/404 Edge Function показывается человекочитаемое «вход ещё не настроен владельцем» вместо «Function not found».
+- **Telegram-уведомления** (п. 48): notify-telegram.js — очередь outbox в localStorage + отправка через Telegram Bot API при подключённом боте (botToken+chatId в auth-config.js), авто-очередь при заявке/котировке, статус очереди в админке. Подключён на 10 страницах, в SW-кэше v32. Тесты 75/75.
 
 ### Проверено вживую (Supabase oimwiyncaxffcijqtmzf)
 - Auth settings: external.google = true (Google OAuth включён в Supabase). email_confirm = true.
@@ -126,4 +127,5 @@
 - **Сборка GitHub Pages**: status=built, source=main/, cname=palanart.ru.
 - **Смоук-тест живого сайта**: 21/21 URL = HTTP 200 (12 страниц, 7 JS, CSS, SW, robots.txt, sitemap.xml).
 - **Новый код подтверждён в отдаче**: renderCityFilter, board-form, ad-slot-hero, trackAdEvent, createBoardPost, notify-email.js — присутствуют на palanart.github.io и palanart.ru.
-- **Осталось от владельца**: (1) Enforce HTTPS в Settings→Pages (токен не имеет pages:write) → SSL на palanart.ru; (2) применить supabase/schema.sql в SQL Editor; (3) секреты соцвхода + деплой Edge Functions; (4) ключи EmailJS; (5) согласовать тексты документов и условия VIP.
+- **Осталось от владельца**: (1) Enforce HTTPS в Settings→Pages (токен не имеет pages:write) → SSL на palanart.ru; (2) применить supabase/schema.sql в SQL Editor; (3) секреты соцвхода + деплой Edge Functions; (4) ключи EmailJS + Telegram botToken/chatId; (5) согласовать тексты документов и условия VIP.
+- **Доп. push 2026-12-02**: 2595b3b (SW v31), 031432e (Telegram-уведомления, SW v32). Все задеплоены, смоук-тест 200.
