@@ -12,14 +12,29 @@
     }
   } catch (redirectError) { /* noop */ }
 
-  // 2) Service worker на всех страницах (network-first, офлайн-фолбэк).
+  // 2) Применение сохранённой темы (data-theme) на всех страницах, включая те, где нет кнопки переключения.
+  function applySavedTheme() {
+    try {
+      var savedTheme = localStorage.getItem("palan_theme_mode");
+      if ((savedTheme === "light" || savedTheme === "dark") && document.body) {
+        document.body.setAttribute("data-theme", savedTheme);
+      }
+    } catch (themeError) { /* noop */ }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", applySavedTheme);
+  } else {
+    applySavedTheme();
+  }
+
+  // 3) Service worker на всех страницах (network-first, офлайн-фолбэк).
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("service-worker.js?v=33").catch(function () {});
     });
   }
 
-  // 3) Плавающая кнопка «Сообщить об ошибке» + форма обращения.
+  // 4) Плавающая кнопка «Сообщить об ошибке» + форма обращения.
   function buildReportWidget() {
     if (!window.MarketplaceStore) return;
     if (document.getElementById("report-error-fab")) return;
