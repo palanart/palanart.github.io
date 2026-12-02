@@ -15,7 +15,7 @@
   // 2) Service worker на всех страницах (network-first, офлайн-фолбэк).
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
-      navigator.serviceWorker.register("service-worker.js?v=30").catch(function () {});
+      navigator.serviceWorker.register("service-worker.js?v=33").catch(function () {});
     });
   }
 

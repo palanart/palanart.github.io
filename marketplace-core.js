@@ -1327,11 +1327,29 @@
       contactInfo: (payload.contactInfo || "").trim(),
       replies: Array.isArray(payload.replies) ? payload.replies : [],
       status: (getDb().settings.moderationMode || "auto") === "auto" ? "approved" : "pending",
+      expiresAt: payload.expiresAt || null,
       createdAt: new Date().toISOString()
     };
     db.boardPosts.unshift(post);
     saveDb(db);
     return post;
+  }
+
+  function isBoardPostExpired(post) {
+    if (!post || !post.expiresAt) return false;
+    const ts = new Date(post.expiresAt).getTime();
+    if (isNaN(ts)) return false;
+    return ts < Date.now();
+  }
+
+  function setBoardPostExpiry(postId, expiresAt) {
+    const db = getDb();
+    const post = db.boardPosts.find(function (item) { return item.id === postId; });
+    if (!post) return { ok: false, message: "Объявление не найдено." };
+    post.expiresAt = expiresAt || null;
+    saveDb(db);
+    logAdminAction("board", "Срок публикации «" + post.title + "» → " + (expiresAt ? String(expiresAt).slice(0, 10) : "без срока"));
+    return { ok: true, post: post };
   }
 
   function getBoardPosts(filter) {
@@ -1342,6 +1360,7 @@
       if (!settings.includePending && post.status === "pending") return false;
       if (!settings.includeHidden && post.status === "hidden") return false;
       if (settings.city && String(post.city || "").toLowerCase() !== String(settings.city).toLowerCase()) return false;
+      if (!settings.includeExpired && isBoardPostExpired(post)) return false;
       return true;
     });
   }
@@ -2319,7 +2338,8 @@
       row.description = item.description || "";
       row.contact_info = item.contactInfo || "";
       row.price = item.price != null ? Number(item.price) : null;
-      row.status = item.status || "pending";
+      // БД: status check (status in ('pending','published','hidden','expired')); локально approved=published.
+      row.status = item.status === "approved" ? "published" : (item.status || "pending");
       row.expires_at = item.expiresAt || null;
       row.replies = Array.isArray(item.replies) ? item.replies : [];
     } else if (collection === "ads") {
@@ -2360,6 +2380,8 @@
       item = rowToPlainObject(row);
     }
     item.id = row.local_id || (item && item.id) || row.id;
+    // БД хранит статус доски 'published'; локально это 'approved'.
+    if (collection === "boardPosts" && item.status === "published") item.status = "approved";
     return item;
   }
 
@@ -2371,7 +2393,8 @@
       ["text","text"],["title","title"],["subject","subject"],["contact","contact"],
       ["page","page"],["currency","currency"],["authorName","author_name"],
       ["eventType","event_type"],["postType","post_type"],["contactInfo","contact_info"],
-      ["contactName","contact_name"],["contactPhone","contact_phone"],["contactEmail","contact_email"]
+      ["contactName","contact_name"],["contactPhone","contact_phone"],["contactEmail","contact_email"],
+      ["expiresAt","expires_at"]
     ];
     map.forEach(function (pair) { if (row[pair[1]] != null) item[pair[0]] = row[pair[1]]; });
     // Боевая таблица хранит имя в full_name; локально это name.
@@ -2620,6 +2643,7 @@
     updateOrderStatus: updateOrderStatus,
     respondToOrder: respondToOrder,
     createBoardPost: createBoardPost,
+    setBoardPostExpiry: setBoardPostExpiry,
     getBoardPosts: getBoardPosts,
     setBoardPostStatus: setBoardPostStatus,
     getBoardPostsForOwner: getBoardPostsForOwner,

@@ -685,7 +685,7 @@
     function renderBoardModeration() {
       const box = byId("admin-board-list");
       if (!box) return;
-      const posts = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true });
+      const posts = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true, includeExpired: true });
       const statusBadge = function (status) {
         if (status === "pending") return '<span class="badge warn">На проверке</span>';
         if (status === "hidden") return '<span class="badge">Скрыто</span>';
@@ -694,9 +694,12 @@
       box.innerHTML = posts.length ? posts.map(function (post) {
         const typeLabel = post.postType === "request" ? "Запрос" : "Предложение";
         const author = post.authorType === "artist" ? "Исполнитель" : "Заказчик";
-        return '<div class="table-row"><div><strong>' + escapeHtml(post.title) + '</strong><div class="muted">' + typeLabel + ' · ' + author + ' · ' + escapeHtml(post.city || "") + ' · ' + (post.createdAt || "").slice(0, 10) + '</div></div><div>' + escapeHtml(post.budget || "—") + '</div><div>' + statusBadge(post.status) + '</div><div class="inline-actions">' +
+        const expired = post.expiresAt && new Date(post.expiresAt).getTime() < Date.now();
+        const expiryLabel = post.expiresAt ? (expired ? 'истёк ' + String(post.expiresAt).slice(0, 10) : 'до ' + String(post.expiresAt).slice(0, 10)) : 'без срока';
+        return '<div class="table-row"><div><strong>' + escapeHtml(post.title) + '</strong><div class="muted">' + typeLabel + ' · ' + author + ' · ' + escapeHtml(post.city || "") + ' · ' + (post.createdAt || "").slice(0, 10) + ' · срок: ' + expiryLabel + '</div></div><div>' + escapeHtml(post.budget || "—") + '</div><div>' + statusBadge(post.status) + (expired ? ' <span class="badge warn">Истекло</span>' : '') + '</div><div class="inline-actions">' +
           (post.status !== "approved" ? '<button class="primary-btn" type="button" onclick="moderateBoardPost(\'' + post.id + '\', \'approved\')">Одобрить</button>' : '') +
           (post.status !== "hidden" ? '<button class="ghost-btn" type="button" onclick="moderateBoardPost(\'' + post.id + '\', \'hidden\')">Скрыть</button>' : '<button class="ghost-btn" type="button" onclick="moderateBoardPost(\'' + post.id + '\', \'approved\')">Вернуть</button>') +
+          '<button class="ghost-btn" type="button" onclick="setBoardExpiry(\'' + post.id + '\')">Срок…</button>' +
           '</div></div>';
       }).join("") : '<div class="empty">На доске объявлений пока пусто.</div>';
     }
@@ -885,6 +888,16 @@
     window.toggleFeatured = function (profileId) { const profile = MarketplaceStore.getProfileById(profileId); MarketplaceStore.updateProfile(profileId, { featured: !profile.featured, planId: !profile.featured ? "featured" : profile.planId }); renderDashboard(); };
     window.toggleReviewFeature = function (reviewId) { MarketplaceStore.toggleFeaturedReview(reviewId); renderDashboard(); };
     window.moderateBoardPost = function (postId, status) { const result = MarketplaceStore.setBoardPostStatus(postId, status); if (result.ok) { showMessage("admin-message", "Объявление: " + (status === "approved" ? "одобрено." : status === "hidden" ? "скрыто." : "статус обновлён."), "success"); } renderDashboard(); };
+    window.setBoardExpiry = function (postId) {
+      const post = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true, includeExpired: true }).find(function (p) { return p.id === postId; });
+      const current = post && post.expiresAt ? String(post.expiresAt).slice(0, 10) : "";
+      const value = window.prompt("Срок публикации (ГГГГ-ММ-ДД). Оставьте пустым, чтобы убрать срок:", current);
+      if (value === null) return;
+      const trimmed = value.trim();
+      const result = MarketplaceStore.setBoardPostExpiry(postId, trimmed ? trimmed + "T23:59:59.999Z" : null);
+      if (result.ok) { showMessage("admin-message", trimmed ? "Срок публикации обновлён до " + trimmed + "." : "Срок публикации снят.", "success"); }
+      renderDashboard();
+    };
     window.advanceAdminReleaseStatus = function (releaseId) {
       const release = MarketplaceStore.getDb().releases.find(function (item) { return item.id === releaseId; });
       if (!release) return;

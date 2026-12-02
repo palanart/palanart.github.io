@@ -8,6 +8,17 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Palanart">
   <title>Palanart | Маркетплейс исполнителей для мероприятий</title>
+  <meta name="description" content="PALANART — маркетплейс исполнителей: ведущие, DJ, музыканты, певцы, фотографы, видеографы, аниматоры и организаторы. Найдите артиста, отправьте заявку и получите предложение. 33 города России.">
+  <link rel="canonical" href="https://palanart.ru/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="PALANART">
+  <meta property="og:title" content="PALANART | Маркетплейс исполнителей для мероприятий">
+  <meta property="og:description" content="Ведущие, DJ, музыканты, певцы, фотографы, видеографы, аниматоры. Найдите исполнителя и отправьте заявку.">
+  <meta property="og:url" content="https://palanart.ru/">
+  <meta property="og:locale" content="ru_RU">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="PALANART | Маркетплейс исполнителей">
+  <meta name="twitter:description" content="Найдите исполнителя для мероприятия и отправьте заявку.">
   <link rel="stylesheet" href="marketplace.css">
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -172,7 +183,7 @@
       </article>
       <div class="people-showcase-stack">
         <article class="people-card people-card--home-studio">
-          <img class="people-image people-image--home-studio" src="assets/studio-artist-scene.png" alt="Артист в студии">
+          <img class="people-image people-image--home-studio" src="assets/studio-artist-scene.png" alt="Артист в студии" loading="lazy">
           <div class="people-card-copy">
             <div class="eyebrow">Портфолио</div>
             <h3>Фото, видео и примеры работы</h3>
@@ -180,7 +191,7 @@
           </div>
         </article>
         <article class="people-card people-card--home-team">
-          <img class="people-image people-image--home-team" src="assets/partner-release-desk-scene.png" alt="Команда за release desk">
+          <img class="people-image people-image--home-team" src="assets/partner-release-desk-scene.png" alt="Команда за release desk" loading="lazy">
           <div class="people-card-copy">
             <div class="eyebrow">Заявка</div>
             <h3>Клиент описывает событие один раз</h3>
@@ -319,7 +330,7 @@
         <div class="summary-card"><strong>Организация</strong><p class="muted">Декораторы, организаторы, площадки и кейтеринг.</p></div>
       </div>
       <div class="scene-banner" style="margin-top:18px;">
-        <img src="assets/studio-artist-scene.png" alt="Исполнитель за работой">
+        <img src="assets/studio-artist-scene.png" alt="Исполнитель за работой" loading="lazy">
         <div class="scene-banner-copy">
           <div class="eyebrow">Профиль исполнителя</div>
           <h3>Портфолио должно продавать ещё до первого сообщения</h3>
@@ -358,7 +369,7 @@
         <div class="summary-card"><strong>Командная работа</strong><p class="muted">Партнёрский кабинет можно развить для работы нескольких менеджеров.</p></div>
       </div>
       <div class="scene-banner" style="margin-top:18px;">
-        <img src="assets/partner-release-desk-scene.png" alt="Команда организаторов">
+        <img src="assets/partner-release-desk-scene.png" alt="Команда организаторов" loading="lazy">
         <div class="scene-banner-copy">
           <div class="eyebrow">Партнёрский сценарий</div>
           <h3>Организатору нужен быстрый доступ к проверенным специалистам</h3>
@@ -502,6 +513,9 @@
             </label>
             <label>Контакт
               <input name="contactInfo" type="text" value="Через платформу" required>
+            </label>
+            <label>Срок публикации (необязательно)
+              <input name="expiresAt" type="date">
             </label>
           </div>
           <div class="form-grid one">
@@ -953,7 +967,7 @@
         const rating = MarketplaceStore.getProfileRating(profile.id);
         const isFavorite = favorites.indexOf(profile.id) !== -1;
         const isCompare = compare.indexOf(profile.id) !== -1;
-        return '<article class="card"><div class="card-top"><img class="avatar" src="' + escapeHtml(profile.media.photo) + '" alt="' + escapeHtml(profile.name) + '"><div><div class="badge-row"><span class="badge accent">' + escapeHtml(MarketplaceStore.categoryLabel(profile.categories[0])) + '</span>' + (profile.vip ? '<span class="badge gold">VIP</span>' : (profile.featured ? '<span class="badge gold">Витрина</span>' : '')) + (profile.verified ? '<span class="badge">Проверен</span>' : '') + '</div><h3>' + escapeHtml(profile.name) + '</h3><div class="muted">' + escapeHtml(profile.title || profile.tagline) + '</div></div></div><div class="summary-strip"><span class="summary-pill">' + escapeHtml(profile.city) + '</span><span class="summary-pill">' + (rating.count ? ("Рейтинг " + rating.average.toFixed(1)) : "Новый профиль") + '</span><span class="summary-pill">Отзывы ' + rating.count + '</span></div><div class="muted" style="font-size:0.84rem; text-transform:uppercase; letter-spacing:0.08em;">Принимает заявки на мероприятия</div><div class="price">от ' + Number(profile.priceFrom || 0).toLocaleString("ru-RU") + ' ₽</div><div>' + escapeHtml(profile.tagline || profile.description) + '</div>' + renderSocialLinks(profile, true) + '<div class="skills">' + profile.categories.map(function (category) { return '<span class="skill">' + escapeHtml(MarketplaceStore.categoryLabel(category)) + '</span>'; }).join("") + '</div><div class="inline-actions"><button class="primary-btn" type="button" onclick="selectProfile(\'' + profile.id + '\')">Подробнее</button><button class="ghost-btn" type="button" onclick="startLead(\'' + profile.id + '\')">Запросить предложение</button><button class="ghost-btn" type="button" onclick="toggleFavorite(\'' + profile.id + '\')">' + (isFavorite ? 'Убрать из избранного' : 'В избранное') + '</button><button class="ghost-btn" type="button" onclick="toggleCompare(\'' + profile.id + '\')">' + (isCompare ? 'Убрать из сравнения' : 'Сравнить') + '</button></div></article>';
+        return '<article class="card"><div class="card-top"><img class="avatar" src="' + escapeHtml(profile.media.photo) + '" alt="' + escapeHtml(profile.name) + '" loading="lazy"><div><div class="badge-row"><span class="badge accent">' + escapeHtml(MarketplaceStore.categoryLabel(profile.categories[0])) + '</span>' + (profile.vip ? '<span class="badge gold">VIP</span>' : (profile.featured ? '<span class="badge gold">Витрина</span>' : '')) + (profile.verified ? '<span class="badge">Проверен</span>' : '') + '</div><h3>' + escapeHtml(profile.name) + '</h3><div class="muted">' + escapeHtml(profile.title || profile.tagline) + '</div></div></div><div class="summary-strip"><span class="summary-pill">' + escapeHtml(profile.city) + '</span><span class="summary-pill">' + (rating.count ? ("Рейтинг " + rating.average.toFixed(1)) : "Новый профиль") + '</span><span class="summary-pill">Отзывы ' + rating.count + '</span></div><div class="muted" style="font-size:0.84rem; text-transform:uppercase; letter-spacing:0.08em;">Принимает заявки на мероприятия</div><div class="price">от ' + Number(profile.priceFrom || 0).toLocaleString("ru-RU") + ' ₽</div><div>' + escapeHtml(profile.tagline || profile.description) + '</div>' + renderSocialLinks(profile, true) + '<div class="skills">' + profile.categories.map(function (category) { return '<span class="skill">' + escapeHtml(MarketplaceStore.categoryLabel(category)) + '</span>'; }).join("") + '</div><div class="inline-actions"><button class="primary-btn" type="button" onclick="selectProfile(\'' + profile.id + '\')">Подробнее</button><button class="ghost-btn" type="button" onclick="startLead(\'' + profile.id + '\')">Запросить предложение</button><button class="ghost-btn" type="button" onclick="toggleFavorite(\'' + profile.id + '\')">' + (isFavorite ? 'Убрать из избранного' : 'В избранное') + '</button><button class="ghost-btn" type="button" onclick="toggleCompare(\'' + profile.id + '\')">' + (isCompare ? 'Убрать из сравнения' : 'Сравнить') + '</button></div></article>';
       }).join("");
       renderProfileDetail(selected);
       if (catalogState.previewRequested) {
@@ -980,7 +994,7 @@
       }
       const reviews = MarketplaceStore.getReviewsForProfile(profile.id);
       const featuredReviews = reviews.filter(function (review) { return review.featured; }).slice(0, 3);
-      host.innerHTML = '<div class="detail-grid"><div class="detail-hero"><img src="' + escapeHtml(profile.media.photo) + '" alt="' + escapeHtml(profile.name) + '"><div class="summary-strip"><span class="summary-pill">' + escapeHtml(profile.region) + '</span><span class="summary-pill">' + (Number(profile.travelRadiusKm || 0) ? ("Радиус " + Number(profile.travelRadiusKm) + " км") : "Выезд по договорённости") + '</span><span class="summary-pill">' + (profile.vip ? 'VIP-профиль' : ('Тариф ' + escapeHtml(MarketplaceStore.getPlan(profile.planId).label))) + '</span></div><div class="detail-box"><strong>Позиционирование</strong><p class="muted">' + escapeHtml(profile.tagline) + '</p><div>' + escapeHtml(profile.description) + '</div></div></div><div class="stack"><div class="detail-box"><strong>' + escapeHtml(profile.name) + '</strong><div class="muted">' + escapeHtml(profile.title) + '</div><div style="margin-top:10px;">Рейтинг: ' + profileRating(profile.id) + ' · Отзывов: ' + reviews.length + '</div>' + renderSocialLinks(profile, false) + '</div><div class="detail-box"><strong>Сценарии работы</strong><div class="skills" style="margin-top:12px;">' + profile.eventFormats.map(function (item) { return '<span class="skill">' + escapeHtml(item) + '</span>'; }).join("") + '</div></div><div class="detail-box"><strong>Языки и сервис</strong><div class="skills" style="margin-top:12px;">' + profile.languages.concat(profile.serviceFeatures).map(function (item) { return '<span class="skill">' + escapeHtml(item) + '</span>'; }).join("") + '</div></div><div class="detail-box"><strong>Подход к работе</strong><div>' + escapeHtml(profile.workStyle || "Артист пока не добавил этот блок.") + '</div></div><div class="inline-actions"><button class="primary-btn" type="button" onclick="startLead(\'' + profile.id + '\')">Отправить запрос</button><button class="ghost-btn" type="button" onclick="startChatForProfile(\'' + profile.id + '\')">Открыть чат</button></div></div></div><div class="detail-grid" style="margin-top:18px;"><div class="stack">' + renderPackages("Сервисные пакеты", profile.packages) + renderPackages("Дополнительные сервисы", profile.addOns) + '</div><div class="stack"><div class="detail-box"><strong>Условия сотрудничества</strong><div class="detail-stack"><div>Депозит: ' + escapeHtml(profile.policies.deposit) + '</div><div>Отмена: ' + escapeHtml(profile.policies.cancellation) + '</div><div>Технические условия: ' + escapeHtml(profile.policies.technical) + '</div></div></div><div class="detail-box"><strong>FAQ</strong><div class="faq-list">' + profile.faq.map(function (item) { return '<div class="faq-item"><strong>' + escapeHtml(item.q) + '</strong><div>' + escapeHtml(item.a) + '</div></div>'; }).join("") + '</div></div></div></div><div class="detail-grid" style="margin-top:18px;"><div class="detail-box"><strong>Медиа</strong><div class="gallery-grid" style="margin-top:12px;">' + (((profile.media.gallery || []).map(function (item, index) { return '<div class="gallery-item"><img src="' + mediaSrc(item) + '" alt="' + mediaCaption(item, 'Фото ' + (index + 1)) + '"><span>' + mediaCaption(item, 'Фото #' + (index + 1)) + '</span></div>'; }).join("")) || "") + (((profile.media.video || []).map(function (item, index) { return '<div class="gallery-item"><video controls preload="none"' + mediaPoster(item) + '><source src="' + mediaSrc(item) + '"></video><span>' + mediaCaption(item, 'Видео #' + (index + 1)) + '</span></div>'; }).join("")) || "") + (((profile.media.audio || []).map(function (item, index) { return '<div class="gallery-item"><audio controls><source src="' + mediaSrc(item) + '"></audio><span>' + mediaCaption(item, 'Аудио #' + (index + 1)) + '</span></div>'; }).join("")) || "") + ((!((profile.media.gallery || []).length || (profile.media.video || []).length || (profile.media.audio || []).length)) ? '<div class="empty">Артист пока не добавил медиафайлы.</div>' : '') + '</div></div><div class="detail-box"><strong>Выделенные отзывы</strong><div class="detail-stack" style="margin-top:12px;">' + (featuredReviews.length ? featuredReviews.map(function (review) { return '<div class="hero-point"><strong>' + escapeHtml(review.authorName) + '</strong><div class="muted">' + review.rating + ' / 5</div><div>' + escapeHtml(review.text) + '</div></div>'; }).join("") : '<div class="muted">Пока нет выделенных отзывов.</div>') + '</div></div></div>';
+      host.innerHTML = '<div class="detail-grid"><div class="detail-hero"><img src="' + escapeHtml(profile.media.photo) + '" alt="' + escapeHtml(profile.name) + '"><div class="summary-strip"><span class="summary-pill">' + escapeHtml(profile.region) + '</span><span class="summary-pill">' + (Number(profile.travelRadiusKm || 0) ? ("Радиус " + Number(profile.travelRadiusKm) + " км") : "Выезд по договорённости") + '</span><span class="summary-pill">' + (profile.vip ? 'VIP-профиль' : ('Тариф ' + escapeHtml(MarketplaceStore.getPlan(profile.planId).label))) + '</span></div><div class="detail-box"><strong>Позиционирование</strong><p class="muted">' + escapeHtml(profile.tagline) + '</p><div>' + escapeHtml(profile.description) + '</div></div></div><div class="stack"><div class="detail-box"><strong>' + escapeHtml(profile.name) + '</strong><div class="muted">' + escapeHtml(profile.title) + '</div><div style="margin-top:10px;">Рейтинг: ' + profileRating(profile.id) + ' · Отзывов: ' + reviews.length + '</div>' + renderSocialLinks(profile, false) + '</div><div class="detail-box"><strong>Сценарии работы</strong><div class="skills" style="margin-top:12px;">' + profile.eventFormats.map(function (item) { return '<span class="skill">' + escapeHtml(item) + '</span>'; }).join("") + '</div></div><div class="detail-box"><strong>Языки и сервис</strong><div class="skills" style="margin-top:12px;">' + profile.languages.concat(profile.serviceFeatures).map(function (item) { return '<span class="skill">' + escapeHtml(item) + '</span>'; }).join("") + '</div></div><div class="detail-box"><strong>Подход к работе</strong><div>' + escapeHtml(profile.workStyle || "Артист пока не добавил этот блок.") + '</div></div><div class="inline-actions"><button class="primary-btn" type="button" onclick="startLead(\'' + profile.id + '\')">Отправить запрос</button><button class="ghost-btn" type="button" onclick="startChatForProfile(\'' + profile.id + '\')">Открыть чат</button></div></div></div><div class="detail-grid" style="margin-top:18px;"><div class="stack">' + renderPackages("Сервисные пакеты", profile.packages) + renderPackages("Дополнительные сервисы", profile.addOns) + '</div><div class="stack"><div class="detail-box"><strong>Условия сотрудничества</strong><div class="detail-stack"><div>Депозит: ' + escapeHtml(profile.policies.deposit) + '</div><div>Отмена: ' + escapeHtml(profile.policies.cancellation) + '</div><div>Технические условия: ' + escapeHtml(profile.policies.technical) + '</div></div></div><div class="detail-box"><strong>FAQ</strong><div class="faq-list">' + profile.faq.map(function (item) { return '<div class="faq-item"><strong>' + escapeHtml(item.q) + '</strong><div>' + escapeHtml(item.a) + '</div></div>'; }).join("") + '</div></div></div></div><div class="detail-grid" style="margin-top:18px;"><div class="detail-box"><strong>Медиа</strong><div class="gallery-grid" style="margin-top:12px;">' + (((profile.media.gallery || []).map(function (item, index) { return '<div class="gallery-item"><img src="' + mediaSrc(item) + '" alt="' + mediaCaption(item, 'Фото ' + (index + 1)) + '" loading="lazy"><span>' + mediaCaption(item, 'Фото #' + (index + 1)) + '</span></div>'; }).join("")) || "") + (((profile.media.video || []).map(function (item, index) { return '<div class="gallery-item"><video controls preload="none"' + mediaPoster(item) + '><source src="' + mediaSrc(item) + '"></video><span>' + mediaCaption(item, 'Видео #' + (index + 1)) + '</span></div>'; }).join("")) || "") + (((profile.media.audio || []).map(function (item, index) { return '<div class="gallery-item"><audio controls><source src="' + mediaSrc(item) + '"></audio><span>' + mediaCaption(item, 'Аудио #' + (index + 1)) + '</span></div>'; }).join("")) || "") + ((!((profile.media.gallery || []).length || (profile.media.video || []).length || (profile.media.audio || []).length)) ? '<div class="empty">Артист пока не добавил медиафайлы.</div>' : '') + '</div></div><div class="detail-box"><strong>Выделенные отзывы</strong><div class="detail-stack" style="margin-top:12px;">' + (featuredReviews.length ? featuredReviews.map(function (review) { return '<div class="hero-point"><strong>' + escapeHtml(review.authorName) + '</strong><div class="muted">' + review.rating + ' / 5</div><div>' + escapeHtml(review.text) + '</div></div>'; }).join("") : '<div class="muted">Пока нет выделенных отзывов.</div>') + '</div></div></div>';
     }
     function renderCompareBox() {
       const user = currentUser();
@@ -1210,7 +1224,7 @@
     renderBoard();
     renderReviews();
     // Service worker регистрирует site-common.js (единый URL для всех страниц).
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js?v=30").then(function (registration) {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js?v=33").then(function (registration) {
       if (registration && registration.update) registration.update();
     }).catch(function () {});
   </script>
