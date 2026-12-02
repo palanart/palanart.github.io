@@ -1,4 +1,4 @@
-const CACHE_NAME = "palanart-cache-v30";
+const CACHE_NAME = "palanart-cache-v31";
 const FILES_TO_CACHE = [
   "./",
   "./index.html",
@@ -30,6 +30,10 @@ const FILES_TO_CACHE = [
   "./vendor/supabase-2.117.1.js",
   "./category-template.js",
   "./site-common.js",
+  "./notify-email.js",
+  "./admin.html",
+  "./privacy.html",
+  "./terms.html",
   "./assets/hero-people-anime-stage.png",
   "./assets/studio-artist-scene.png",
   "./assets/partner-release-desk-scene.png",

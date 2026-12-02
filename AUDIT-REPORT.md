@@ -1,5 +1,5 @@
 # PALANART — Технический аудит (Блок I, п. 1–10)
-Дата: 2026-12-01 (обновлено 2026-12-02). Код: github.com/palanart/palanart.github.io (ветка main, локально 3 коммита впереди origin — push заблокирован, нет токена).
+Дата: 2026-12-01 (обновлено 2026-12-02). Код: github.com/palanart/palanart.github.io (ветка main, синхронизирован с origin (push выполнен 2026-12-02, тег v1.0, релиз PALANART 1.0)).
 Резервная копия: /home/user/palanart-backup-20261202.tar.gz (45 МБ, включая .git).
 
 ## СЕССИЯ 2 (2026-12-02) — что сделано и проверено
@@ -23,7 +23,7 @@
 - DNS (п. 72): palanart.ru → 185.199.109.153 (GitHub Pages), CNAME работает. github.io редиректит на http://palanart.ru (до Enforce HTTPS).
 
 ### Блокировано внешними условиями
-1. **Push в GitHub** — нет токена/SSH-ключа. Локально 3 коммита готовы.
+1. ~~**Push в GitHub**~~ — ВЫПОЛНЕН 2026-12-02 (см. раздел ДЕПЛОЙ).
 2. **Применение schema.sql** — нужен доступ к Supabase Dashboard (SQL Editor) или service_role key.
 3. **Секреты соцвхода** — Telegram/VK/Яндекс/MAX (см. раздел 5).
 4. **SSL palanart.ru** — настройка на стороне GitHub Pages (Enforce HTTPS + провизинг сертификата).
@@ -119,3 +119,11 @@
 3. **E-mail для писем**: Supabase по умолчанию шлёт письма от zen@supabase.io. Для palanart.ru — настроить Custom SMTP (напр., через Reg.ru, MX уже настроен) или принять письма от Supabase.
 4. **Согласование**: тексты документов (политика конфиденциальности, правила), список 33 городов (сейчас 33 — сверить), условия VIP-размещения.
 5. **Доступ к Supabase Dashboard** (или выполнить SQL-скрипт создания таблиц/RLS — предоставлю).
+
+
+## ДЕПЛОЙ PALANART 1.0 (2026-12-02) — ИТОГ
+- **Push**: d41f3be → e12544d (4 коммита) в palanart/palanart.github.io main. Тег **v1.0** + релиз «PALANART 1.0» опубликованы.
+- **Сборка GitHub Pages**: status=built, source=main/, cname=palanart.ru.
+- **Смоук-тест живого сайта**: 21/21 URL = HTTP 200 (12 страниц, 7 JS, CSS, SW, robots.txt, sitemap.xml).
+- **Новый код подтверждён в отдаче**: renderCityFilter, board-form, ad-slot-hero, trackAdEvent, createBoardPost, notify-email.js — присутствуют на palanart.github.io и palanart.ru.
+- **Осталось от владельца**: (1) Enforce HTTPS в Settings→Pages (токен не имеет pages:write) → SSL на palanart.ru; (2) применить supabase/schema.sql в SQL Editor; (3) секреты соцвхода + деплой Edge Functions; (4) ключи EmailJS; (5) согласовать тексты документов и условия VIP.
