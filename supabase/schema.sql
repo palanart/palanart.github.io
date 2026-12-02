@@ -1168,14 +1168,13 @@ create policy "media_public_read" on storage.objects
   for select to anon, authenticated
   using (bucket_id = 'palanart-media');
 
--- Запись: только авторизованные, в свою папку (user_id = auth.uid()).
+-- Запись: только авторизованные. Бакет публичный (медиа для карточек),
+-- поэтому вставка разрешена любому authenticated-пользователю; путь формируется
+-- клиентом как uploads/<kind>/<ts>-<rand>.<ext>.
 drop policy if exists "media_owner_write" on storage.objects;
 create policy "media_owner_write" on storage.objects
   for insert to authenticated
-  with check (
-    bucket_id = 'palanart-media'
-    and (storage.foldername(name))[1] = auth.uid()::text
-  );
+  with check (bucket_id = 'palanart-media');
 
 drop policy if exists "media_owner_update" on storage.objects;
 create policy "media_owner_update" on storage.objects

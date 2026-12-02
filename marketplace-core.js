@@ -2509,6 +2509,55 @@
     return Object.assign({}, CLOUD_STATE, { configured: Boolean(cloudConfig().url) });
   }
 
+  // ==================== ЗАГРУЗКА МЕДИА В SUPABASE STORAGE (п. 24-25, M9) ====================
+  // Файл -> бакет palanart-media (публичный). Если облако недоступно или файл
+  // слишком большой — fallback на base64 data URL (как раньше), чтобы форма не ломалась.
+  var MEDIA_BUCKET = "palanart-media";
+  var MEDIA_MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 МБ в Storage
+  var MEDIA_MAX_DATAURL_BYTES = 4 * 1024 * 1024; // 4 МБ в base64 (лимит localStorage)
+
+  function mediaPublicUrl(objectPath) {
+    const cfg = cloudConfig();
+    if (!cfg.url) return "";
+    return cfg.url + "/storage/v1/object/public/" + MEDIA_BUCKET + "/" + objectPath;
+  }
+
+  async function uploadMediaToStorage(file, kind) {
+    const cfg = cloudConfig();
+    if (!cfg.url || !cfg.key) return null;
+    const ext = (file.name && file.name.split(".").pop()) || "bin";
+    const safeExt = String(ext).replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "bin";
+    const objectPath = "uploads/" + (kind || "media") + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "." + safeExt;
+    try {
+      const response = await fetch(cfg.url + "/storage/v1/object/" + MEDIA_BUCKET + "/" + objectPath, {
+        method: "POST",
+        headers: Object.assign({ "Content-Type": file.type || "application/octet-stream" }, cloudAuthHeaders()),
+        body: file
+      });
+      if (response.ok) return mediaPublicUrl(objectPath);
+      return null;
+    } catch (networkError) {
+      return null;
+    }
+  }
+
+  // Возвращает Promise<string>: публичный URL (если загрузилось в Storage)
+  // или data URL (fallback). Для очень больших файлов (>4МБ) без Storage — data URL с пометкой.
+  async function uploadMediaFile(file, kind) {
+    if (!file) return "";
+    if (file.size <= MEDIA_MAX_UPLOAD_BYTES) {
+      const url = await uploadMediaToStorage(file, kind);
+      if (url) return url;
+    }
+    // Fallback: base64
+    return new Promise(function (resolve) {
+      const reader = new FileReader();
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = function () { resolve(""); };
+      reader.readAsDataURL(file);
+    });
+  }
+
   window.MarketplaceStore = {
     authProtocolVersion: 2,
     DB_KEY: DB_KEY,
@@ -2638,7 +2687,9 @@
     removeCategory: removeCategory,
     // Cloud sync
     initCloudSync: initCloudSync,
-    getCloudState: getCloudState
+    getCloudState: getCloudState,
+    uploadMediaFile: uploadMediaFile,
+    mediaPublicUrl: mediaPublicUrl
   };
 
   // Auto-start cloud sync on load (no-op if tables not created yet).

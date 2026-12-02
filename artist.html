@@ -723,9 +723,14 @@
         reader.readAsDataURL(file);
       });
     }
-    async function collectFiles(input) {
+    async function collectFiles(input, kind) {
       const files = Array.from(input.files || []);
-      return Promise.all(files.map(readFileAsDataUrl));
+      const uploader = window.MarketplaceStore && MarketplaceStore.uploadMediaFile;
+      return Promise.all(files.map(function (file) {
+        // Загружаем в Supabase Storage (публичный URL). Если облако недоступно
+        // или файл большой — uploadMediaFile сам вернёт base64 data URL (fallback).
+        return uploader ? uploader(file, kind || "media") : readFileAsDataUrl(file);
+      }));
     }
     function createMediaEntry(kind, src, extra) {
       return Object.assign({
@@ -1649,7 +1654,7 @@
         : '<div class="empty">Загрузите фото, если хотите сразу собрать аккуратный публичный профиль.</div>';
     }
     byId("artist-register-photo-file").addEventListener("change", async function (event) {
-      const files = await collectFiles(event.target);
+      const files = await collectFiles(event.target, "photo");
       artistRegisterPhotoData = files[0] || "";
       renderArtistRegisterPhotoPreview();
     });
@@ -1806,26 +1811,26 @@
     byId("artist-profile-form").videoRaw.addEventListener("input", function (event) { artistMediaState.videoFiles = parseMediaList(event.target.value, "video"); renderMediaPreview(); });
     byId("artist-profile-form").audioRaw.addEventListener("input", function (event) { artistMediaState.audioFiles = parseMediaList(event.target.value, "audio"); renderMediaPreview(); });
     byId("artist-photo-file").addEventListener("change", async function (event) {
-      const files = await collectFiles(event.target);
+      const files = await collectFiles(event.target, "photo");
       artistMediaState.photo = files[0] || artistMediaState.photo;
       event.target.value = "";
       syncMediaInputs();
       renderMediaPreview();
     });
     byId("artist-gallery-files").addEventListener("change", async function (event) {
-      artistMediaState.galleryFiles = artistMediaState.galleryFiles.concat((await collectFiles(event.target)).map(function (src) { return createMediaEntry("gallery", src); }));
+      artistMediaState.galleryFiles = artistMediaState.galleryFiles.concat((await collectFiles(event.target, "gallery")).map(function (src) { return createMediaEntry("gallery", src); }));
       event.target.value = "";
       syncMediaInputs();
       renderMediaPreview();
     });
     byId("artist-video-files").addEventListener("change", async function (event) {
-      artistMediaState.videoFiles = artistMediaState.videoFiles.concat((await collectFiles(event.target)).map(function (src) { return createMediaEntry("video", src); }));
+      artistMediaState.videoFiles = artistMediaState.videoFiles.concat((await collectFiles(event.target, "video")).map(function (src) { return createMediaEntry("video", src); }));
       event.target.value = "";
       syncMediaInputs();
       renderMediaPreview();
     });
     byId("artist-audio-files").addEventListener("change", async function (event) {
-      artistMediaState.audioFiles = artistMediaState.audioFiles.concat((await collectFiles(event.target)).map(function (src) { return createMediaEntry("audio", src); }));
+      artistMediaState.audioFiles = artistMediaState.audioFiles.concat((await collectFiles(event.target, "audio")).map(function (src) { return createMediaEntry("audio", src); }));
       event.target.value = "";
       syncMediaInputs();
       renderMediaPreview();
