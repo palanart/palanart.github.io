@@ -1,6 +1,33 @@
 # PALANART — Технический аудит (Блок I, п. 1–10)
-Дата: 2026-12-01. Код: github.com/palanart/palanart.github.io (ветка main, commit d41f3be, 2026-11-28).
-Резервная копия: /home/user/palanart-backup-20261201.tar.gz (45 МБ, включая .git).
+Дата: 2026-12-01 (обновлено 2026-12-02). Код: github.com/palanart/palanart.github.io (ветка main, локально 3 коммита впереди origin — push заблокирован, нет токена).
+Резервная копия: /home/user/palanart-backup-20261202.tar.gz (45 МБ, включая .git).
+
+## СЕССИЯ 2 (2026-12-02) — что сделано и проверено
+### Выполнено
+- **Email-уведомления** (п. 47): модуль notify-email.js — очередь outbox в localStorage + отправка через EmailJS (ключи владельца в auth-config.js), авто-отправка при заявке/котировке, статус очереди в админке.
+- **Анти-спам форм** (п. 76): honeypot + rate-limit (localStorage) на zayavka.html и board-form.
+- **Выпадающий список 33 городов** (п. 34): filter-city в index.html теперь select, заполняется из словаря (renderCityFilter).
+- **Каталог** (п. 32–36): поиск по имени+специализации+описанию, фильтры город/категория/цена, сортировка — проверено в getProfiles().
+- **Уведомления в кабинетах** (п. 30): панели в user.html и artist.html, кнопка «прочитано».
+- **Модерация объявлений** (п. 67): setBoardPostStatus, панель в admin.html, статус по settings.moderationMode.
+- **Трекинг рекламы** (п. 69): trackAdEvent (просмотры/клики) + статистика в админке.
+- **Юридические документы** (п. 95): privacy.html, terms.html, ссылки в футере, стили, sitemap.xml обновлён.
+- **Тесты**: tests/core.test.js — 72/72 пройдено (было 64). Синтаксис всех JS + inline-скриптов — OK.
+- **Сообщение соцвхода** (п. 13–17): при 503/404 Edge Function показывается человекочитаемое «вход ещё не настроен владельцем» вместо «Function not found».
+
+### Проверено вживую (Supabase oimwiyncaxffcijqtmzf)
+- Auth settings: external.google = true (Google OAuth включён в Supabase). email_confirm = true.
+- Edge Functions: auth-telegram-start отвечает 503 → НЕ задеплоены (нужен deploy + секреты владельца).
+- REST API: 0 таблиц (OpenAPI paths пуст) → schema.sql ЕЩЁ НЕ ПРИМЕНЁН. Sync-слой корректно деградирует (пробует profiles, при 404 тихо отключается, localStorage остаётся основным хранилищем).
+- SSL (п. 71): сертификат Let's Encrypt CN=*.github.io, SAN без palanart.ru → HTTPS пока не проходит верификацию (C2). Дедлайн провизинга GitHub истёк (28.11+7дн) — нужно проверить Settings→Pages→Custom domain / Enforce HTTPS.
+- DNS (п. 72): palanart.ru → 185.199.109.153 (GitHub Pages), CNAME работает. github.io редиректит на http://palanart.ru (до Enforce HTTPS).
+
+### Блокировано внешними условиями
+1. **Push в GitHub** — нет токена/SSH-ключа. Локально 3 коммита готовы.
+2. **Применение schema.sql** — нужен доступ к Supabase Dashboard (SQL Editor) или service_role key.
+3. **Секреты соцвхода** — Telegram/VK/Яндекс/MAX (см. раздел 5).
+4. **SSL palanart.ru** — настройка на стороне GitHub Pages (Enforce HTTPS + провизинг сертификата).
+5. **EmailJS ключи** — для реальной отправки писем (сейчас очередь копится в outbox).
 
 ## 1. Архитектура (что есть)
 - Статический сайт на GitHub Pages (palanart.github.io), домен palanart.ru через CNAME-файл + A-записи 185.199.108–111.153.

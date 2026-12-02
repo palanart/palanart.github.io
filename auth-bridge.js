@@ -260,8 +260,13 @@
           accessToken ? { Authorization: "Bearer " + accessToken } : {}),
         body: JSON.stringify({ role: role, returnTo: returnUrl(role), link: Boolean(link) })
       });
-      const data = await response.json();
-      if (!response.ok || !data.url) return { ok: false, message: data.message || providerNames[provider] + ": вход ещё не настроен владельцем PALANART." };
+      let data;
+      try { data = await response.json(); } catch (_parseError) { data = {}; }
+      if (!response.ok || !data.url) {
+        const raw = String(data.message || "");
+        const notDeployed = response.status === 503 || response.status === 404 || /function not found|not deployed/i.test(raw);
+        return { ok: false, message: notDeployed ? providerNames[provider] + ": вход ещё не настроен владельцем PALANART (ожидается регистрация приложения)." : (raw || providerNames[provider] + ": вход ещё не настроен владельцем PALANART.") };
+      }
       const target = new URL(data.url);
       if (target.origin !== new URL(config.supabaseUrl).origin) throw new Error("Unexpected auth origin");
       if (provider === "max" && data.claimSecret && data.ticket) {
