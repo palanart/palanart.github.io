@@ -1,4 +1,4 @@
-const CACHE_NAME = "palanart-cache-v33";
+const CACHE_NAME = "palanart-cache-v34";
 const FILES_TO_CACHE = [
   "./",
   "./index.html",

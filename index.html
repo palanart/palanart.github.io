@@ -777,41 +777,9 @@
   <script src="notify-email.js?v=20261201a"></script>
   <script src="notify-telegram.js?v=20261202a"></script>
   <script src="marketplace-core.js"></script>
-  <script src="site-common.js?v=20261201a"></script>
+  <script src="site-common.js?v=20261202b"></script>
   <script src="visual-motion.js"></script>
   <script>
-    (function () {
-      const key = "palan_theme_mode";
-      const saved = localStorage.getItem(key) || "dark";
-      document.body.setAttribute("data-theme", saved);
-      const button = document.getElementById("theme-toggle");
-      const menuToggle = document.getElementById("menu-toggle");
-      const backdrop = document.getElementById("mobile-nav-backdrop");
-      const nav = document.querySelector(".nav");
-      function sync() {
-        const theme = document.body.getAttribute("data-theme") || "dark";
-        button.textContent = theme === "dark" ? "Светлая тема" : "Тёмная тема";
-      }
-      function closeNav() {
-        document.body.classList.remove("nav-open");
-      }
-      button.addEventListener("click", function () {
-        const next = (document.body.getAttribute("data-theme") || "dark") === "dark" ? "light" : "dark";
-        document.body.setAttribute("data-theme", next);
-        localStorage.setItem(key, next);
-        sync();
-      });
-      menuToggle.addEventListener("click", function () {
-        document.body.classList.toggle("nav-open");
-      });
-      backdrop.addEventListener("click", closeNav);
-      nav.querySelectorAll("a, button").forEach(function (node) {
-        node.addEventListener("click", function () {
-          if (window.innerWidth <= 720 && node !== menuToggle) closeNav();
-        });
-      });
-      sync();
-    })();
 
     const catalogState = { selectedProfileId: null, previewRequested: false };
     function byId(id) { return document.getElementById(id); }
@@ -1224,9 +1192,6 @@
     renderBoard();
     renderReviews();
     // Service worker регистрирует site-common.js (единый URL для всех страниц).
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js?v=33").then(function (registration) {
-      if (registration && registration.update) registration.update();
-    }).catch(function () {});
   </script>
   <script src="assistant-config.js?v=20261027a"></script>
   <script src="assistant-widget.js?v=20261027a"></script>

@@ -3712,6 +3712,11 @@ body[data-theme="light"] .summary-pill {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    position: relative;
+    z-index: 90;
+  }
+  .topbar {
+    z-index: 85;
   }
   .nav {
     position: fixed;

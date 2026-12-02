@@ -27,10 +27,68 @@
     applySavedTheme();
   }
 
+  // 2b) Централизованная привязка кнопки темы и мобильного меню.
+  //     Страницы, которые привязывают элементы сами (admin/artist/partner),
+  //     ставят window.__palanartChrome = true до загрузки этого файла.
+  function wireChrome() {
+    if (window.__palanartChrome) return;
+    var key = "palan_theme_mode";
+    var nav = document.querySelector(".nav");
+    var themeButton = document.getElementById("theme-toggle");
+    var menuToggle = document.getElementById("menu-toggle");
+
+    // Навигация есть, а кнопки-бургера нет — добавляем (иначе мобильное меню недоступно).
+    if (nav && !menuToggle) {
+      menuToggle = document.createElement("button");
+      menuToggle.className = "menu-toggle";
+      menuToggle.id = "menu-toggle";
+      menuToggle.type = "button";
+      menuToggle.setAttribute("aria-label", "Открыть меню");
+      menuToggle.textContent = "☰";
+      (nav.parentNode || document.body).insertBefore(menuToggle, nav);
+    }
+    // Подложка для закрытия меню (на страницах, где её нет в разметке).
+    var backdrop = document.getElementById("mobile-nav-backdrop");
+    if (nav && !backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.className = "mobile-nav-backdrop";
+      backdrop.id = "mobile-nav-backdrop";
+      document.body.appendChild(backdrop);
+    }
+
+    if (themeButton) {
+      var syncTheme = function () {
+        themeButton.textContent = (document.body.getAttribute("data-theme") || "dark") === "dark" ? "Светлая тема" : "Тёмная тема";
+      };
+      themeButton.addEventListener("click", function () {
+        var next = (document.body.getAttribute("data-theme") || "dark") === "dark" ? "light" : "dark";
+        document.body.setAttribute("data-theme", next);
+        try { localStorage.setItem(key, next); } catch (themeStorageError) { /* noop */ }
+        syncTheme();
+      });
+      syncTheme();
+    }
+    if (nav && menuToggle) {
+      var closeNav = function () { document.body.classList.remove("nav-open"); };
+      menuToggle.addEventListener("click", function () { document.body.classList.toggle("nav-open"); });
+      if (backdrop) backdrop.addEventListener("click", closeNav);
+      nav.querySelectorAll("a, button").forEach(function (node) {
+        node.addEventListener("click", function () {
+          if (window.innerWidth <= 720 && node !== menuToggle) closeNav();
+        });
+      });
+    }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", wireChrome);
+  } else {
+    wireChrome();
+  }
+
   // 3) Service worker на всех страницах (network-first, офлайн-фолбэк).
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
-      navigator.serviceWorker.register("service-worker.js?v=33").catch(function () {});
+      navigator.serviceWorker.register("service-worker.js?v=34").catch(function () {});
     });
   }
 
