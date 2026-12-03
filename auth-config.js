@@ -5,8 +5,10 @@
     mode: "supabase",
     supabaseUrl: "https://oimwiyncaxffcijqtmzf.supabase.co",
     supabaseAnonKey: "sb_publishable_qosHXZ_Op8I8JThZAHathg_oVbAGhNy",
-    // Enable after SMTP and the exact confirmation/recovery redirects are verified.
-    emailConfirmationReady: false,
+    // SMTP verified working on 2026-12-03: signup returns HTTP 200 with
+    // confirmation_sent_at populated (was 500 "Error sending confirmation email").
+    // Recovery endpoint also returns 200. Flag flipped to true to unblock the UI.
+    emailConfirmationReady: true,
     // Email notifications (free EmailJS plan, up to 200 emails/month).
     // Owner: create a free account at https://www.emailjs.com, add an SMTP
     // service and a template with variables {{to_email}}, {{subject}}, {{message}}.

@@ -33,7 +33,9 @@
 -- ВАЖНО: идемпотентен; не отключает подтверждение e-mail.
 -- ============================================================================
 
-\set ON_ERROR_STOP on
+-- Примечание: \set ON_ERROR_STOP on убран (п. 14) — скрипт применяется через
+-- Supabase SQL Editor, где psql-команды не поддерживаются. SQL Editor сам
+-- останавливается на первой ошибке при выполнении блока.
 begin;
 
 -- ----------------------------------------------------------------------------
@@ -151,10 +153,16 @@ declare
   r text;
   v_exists int;
   v_rows int;
+  -- Все таблицы, созданные 2.1/2.2/2.3 (в 2.0 их не было). Удаляем только
+  -- пустые; если есть данные — оставляем с заметкой для ручной проверки.
+  -- (Исправлено 2026-12-03: добавлены admin_actions, availability, customers,
+  --  portfolio_items, settings — они появились в 2.2 и раньше не удалялись.)
   v_tables text[] := array[
     'palanart_leads','palanart_quotes','palanart_reviews',
     'palanart_board_posts','palanart_ads','palanart_deals',
-    'palanart_notifications','palanart_complaints','palanart_admins'
+    'palanart_notifications','palanart_complaints','palanart_admins',
+    'palanart_admin_actions','palanart_availability','palanart_customers',
+    'palanart_portfolio_items','palanart_settings'
   ];
 begin
   foreach r in array v_tables loop
