@@ -9,6 +9,9 @@
     // emails, verification of the account, and a test-account password reset.
     // Exact palanart.ru confirmation/recovery redirect URLs are configured.
     emailConfirmationReady: true,
+    // Candidate only: enable after the reviewed atomic role migration and
+    // hosted checks. False preserves the current production authentication.
+    accountRolesReady: false,
     // Email notifications (free EmailJS plan, up to 200 emails/month).
     // Owner: create a free account at https://www.emailjs.com, add an SMTP
     // service and a template with variables {{to_email}}, {{subject}}, {{message}}.

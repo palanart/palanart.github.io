@@ -37,10 +37,10 @@
       identity_already_exists: "Этот способ входа уже связан с другим аккаунтом. Войдите в него или обратитесь в поддержку.",
       user_banned: "Доступ к аккаунту ограничен. Обратитесь в поддержку."
     };
-    // SMTP-сбой на стороне Supabase (500): аккаунт создан, но письмо не ушло.
+    // A mail error alone does not prove that the Auth transaction committed.
     var rawMsg = String((error && (error.message || error.msg)) || "");
     if (error && error.code === "unexpected_failure" && /confirmation email|sending/i.test(rawMsg)) {
-      return "Аккаунт создан, но письмо с подтверждением не удалось отправить. Попробуйте ещё раз или обратитесь в поддержку.";
+      return "Не удалось отправить письмо с подтверждением. Повторите попытку позже или обратитесь в поддержку.";
     }
     return messages[error && error.code] || (error && error.safeMessage) || networkMessage;
   }
@@ -90,6 +90,26 @@
       : window.MarketplaceStore.ensureExternalUserAccount(payload);
     if (!result || !result.ok) throw { safeMessage: "Вход подтверждён, но кабинет не удалось открыть. Освободите место в браузере и повторите вход." };
   }
+  async function checkAccountRole(client, requestedRole) {
+    // The rollout flag stays false on the existing site until the separate
+    // production migration is approved and verified. Do not silently fall back
+    // to page/metadata permissions when the new server endpoint fails.
+    if (config.accountRolesReady !== true) return;
+    let response = await client.rpc("palanart_account_role");
+    if (response.error) throw response.error;
+    let role = response.data;
+    if (role === null) {
+      response = await client.rpc("palanart_enroll_account", { requested_role: requestedRole });
+      if (response.error) throw response.error;
+      role = response.data;
+    }
+    if (!["client", "artist", "admin"].includes(role)) throw new Error("Invalid account role");
+    if (role !== requestedRole && role !== "admin") {
+      throw { safeMessage: role === "artist"
+        ? "Этот аккаунт исполнителя. Откройте кабинет исполнителя."
+        : "Этот аккаунт клиента. Откройте кабинет клиента." };
+    }
+  }
   async function validateSession(role) {
     const generation = authGeneration;
     const client = await ensureClient();
@@ -108,6 +128,13 @@
       if (window.MarketplaceStore) window.MarketplaceStore.clearExternalSession();
       throw checked.error || new Error("Invalid session");
     }
+    try { await checkAccountRole(client, role); }
+    catch (error) {
+      verifiedUser = null;
+      if (window.MarketplaceStore) window.MarketplaceStore.clearExternalSession();
+      throw error;
+    }
+    if (generation !== authGeneration) return null;
     syncUser(role, checked.data.user);
     return response.data.session;
   }

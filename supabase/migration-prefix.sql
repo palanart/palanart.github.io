@@ -38,6 +38,9 @@ grant usage on schema palanart_backup to postgres, service_role;
 -- Immutable baseline. A repeated run must fail before changing policies or data.
 select pg_advisory_xact_lock(72222026);
 do $$ begin
+  if to_regclass('palanart_roles_private.account_roles') is not null then
+    raise exception 'PALANART: role baseline already exists; preserve and review it before this release';
+  end if;
   if exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace
     where n.nspname in ('public','palanart_backup') and c.relname like '\_mig21\_%' escape '\') then
     raise exception 'PALANART: older snapshot exists; preserve and review it before this release';

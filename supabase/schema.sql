@@ -194,11 +194,12 @@ begin
   end if;
 
   v_is_admin := public.is_admin();
-  v_is_customer := (new.customer_user_id = auth.uid());
+  v_is_customer := (new.customer_user_id = auth.uid() and public.palanart_account_role()='client');
   v_is_performer := exists (
     select 1 from public.palanart_profiles p
     where p.id = new.profile_id
       and p.user_id = auth.uid()
+      and public.palanart_account_role()='artist'
   );
 
   if v_is_admin then
@@ -262,13 +263,24 @@ language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
+declare v_account_role text;
 begin
   -- Existing Auth/OAuth sync inserts id without user_id. Keep the two keys
   -- consistent for those inserts as well as client writes; do not replace Auth.
   new.user_id := new.id;
+  if to_regclass('palanart_roles_private.account_roles') is not null then
+    select r.role into v_account_role from palanart_roles_private.account_roles r where r.user_id=new.id;
+  end if;
+  -- Auth/OAuth sync also keeps the public mirror aligned with the authority.
+  if v_account_role is not null then new.role := v_account_role; end if;
   -- Гард действует только для обычных пользователей (есть sub в JWT).
   -- service_role (Edge Functions, auth.uid() IS NULL) и админ проходят свободно.
   if auth.uid() is not null and not public.is_admin() then
+    if v_account_role is null then
+      raise exception using errcode='42501', message='PALANART: account enrollment required';
+    end if;
+    -- This protected server record survives profile deletion/recreation.
+    new.role := v_account_role;
     if tg_op = 'INSERT' then
       new.is_vip        := false;
       new.featured      := false;
@@ -1273,7 +1285,7 @@ select
   photo_url, portfolio, videos, skills, languages,
   is_vip, vip_until, featured, rating, reviews_count, created_at
 from public.palanart_profiles
-where status = 'published';
+where status = 'published' and role = 'artist';
 
 grant select on public.palanart_profiles_public to anon, authenticated;
 revoke all on public.palanart_profiles_public from public;
