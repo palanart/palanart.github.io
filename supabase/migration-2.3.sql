@@ -1504,40 +1504,103 @@ create policy "media_owner_delete" on storage.objects
     and (storage.foldername(name))[2] = auth.uid()::text
   );
 
+-- Тестовая таблица-маркер из 2.0: включаем RLS для единообразия
+alter table public.palanart_test_db enable row level security;
+
 -- ----------------------------------------------------------------------------
--- 4. КОНТРОЛЬНЫЕ ПРОВЕРКИ (вывод в лог SQL Editor)
+-- 4. АВТОМАТИЧЕСКИЕ ПРОВЕРКИ БЕЗОПАСНОСТИ (останавливают транзакцию при сбое)
+--    Если любая проверка не пройдена → RAISE EXCEPTION → ROLLBACK → ничего не изменено.
 -- ----------------------------------------------------------------------------
--- 4.1. Таблицы созданы
+do $$
+declare
+  v_tables int;
+  v_policies int;
+  v_triggers int;
+  v_view_exists bool;
+  v_auth_flows_sel bool;
+  v_ext_id_sel bool;
+begin
+  -- 4.1. Критические таблицы созданы
+  select count(*) into v_tables from information_schema.tables
+   where table_schema = 'public' and table_name in (
+     'palanart_profiles','palanart_auth_flows','palanart_external_identities',
+     'palanart_leads','palanart_quotes','palanart_reviews','palanart_deals',
+     'palanart_admins','palanart_ads','palanart_board_posts','palanart_settings',
+     'palanart_availability','palanart_portfolio_items','palanart_customers',
+     'palanart_admin_actions'
+   );
+  if v_tables < 15 then
+    raise exception 'MIGRATION CHECK FAILED: найдено только % из 15 критических таблиц (ожидалось 15)', v_tables;
+  end if;
+
+  -- 4.2. Публичное представление существует
+  select exists(
+    select 1 from information_schema.views
+    where table_schema = 'public' and table_name = 'palanart_profiles_public'
+  ) into v_view_exists;
+  if not v_view_exists then
+    raise exception 'MIGRATION CHECK FAILED: представление palanart_profiles_public не создано';
+  end if;
+
+  -- 4.3. RLS-политики активны (минимум 40 политик для 15+ таблиц)
+  select count(*) into v_policies from pg_policy p
+  join pg_class c on c.oid = p.polrelid
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' and c.relname like 'palanart_%';
+  if v_policies < 40 then
+    raise exception 'MIGRATION CHECK FAILED: активных RLS-политик только % (ожидалось >= 40)', v_policies;
+  end if;
+
+  -- 4.4. Триггеры активны (минимум 8)
+  select count(*) into v_triggers from pg_trigger t
+  join pg_class c on c.oid = t.tgrelid
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' and c.relname like 'palanart_%' and not t.tgisinternal;
+  if v_triggers < 8 then
+    raise exception 'MIGRATION CHECK FAILED: активных триггеров только % (ожидалось >= 8)', v_triggers;
+  end if;
+
+  -- 4.5. OAuth-таблицы закрыты от authenticated (REVOKE SELECT)
+  select has_table_privilege('authenticated', 'public.palanart_auth_flows', 'SELECT') into v_auth_flows_sel;
+  select has_table_privilege('authenticated', 'public.palanart_external_identities', 'SELECT') into v_ext_id_sel;
+  if v_auth_flows_sel then
+    raise exception 'MIGRATION CHECK FAILED: authenticated всё ещё имеет SELECT на palanart_auth_flows (REVOKE не применён)';
+  end if;
+  if v_ext_id_sel then
+    raise exception 'MIGRATION CHECK FAILED: authenticated всё ещё имеет SELECT на palanart_external_identities (REVOKE не применён)';
+  end if;
+
+  -- 4.6. RLS включён на всех palanart_* таблицах
+  declare
+    v_unprotected int;
+  begin
+    select count(*) into v_unprotected from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname like 'palanart_%'
+      and c.relkind = 'r' and not c.relrowsecurity;
+    if v_unprotected > 0 then
+      raise exception 'MIGRATION CHECK FAILED: % таблиц(а) palanart_* без RLS', v_unprotected;
+    end if;
+  end;
+
+  raise notice 'MIGRATION CHECKS PASSED: % таблиц, % RLS-политик, % триггеров, view OK, OAuth REVOKE OK, RLS on all tables',
+    v_tables, v_policies, v_triggers;
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 5. ИНФОРМАЦИОННЫЙ ВЫВОД (лог SQL Editor)
+-- ----------------------------------------------------------------------------
 select table_name from information_schema.tables
  where table_schema = 'public' and table_name like 'palanart_%'
  order by table_name;
 
--- 4.2. Публичное представление создано
-select table_name as view_name from information_schema.views
- where table_schema = 'public' and table_name = 'palanart_profiles_public';
-
--- 4.3. Политики RLS активны (должно быть > 0 — новые политики применены)
-select count(*) as active_rls_policies
-from pg_policy p
-join pg_class c on c.oid = p.polrelid
-join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = 'public' and c.relname like 'palanart_%';
-
--- 4.4. Триггеры активны
-select count(*) as active_triggers
-from pg_trigger t
-join pg_class c on c.oid = t.tgrelid
-join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = 'public' and c.relname like 'palanart_%' and not t.tgisinternal;
-
--- 4.5. Привязка профилей к auth.users
 select
-  count(*) as total,
+  count(*) as total_profiles,
   count(user_id) as linked,
   count(*) filter (where user_id is null) as unlinked
 from public.palanart_profiles;
 
--- 4.6. OAuth-таблицы закрыты от клиентов (REVOKE) — проверка прав
 select has_table_privilege('authenticated', 'public.palanart_auth_flows', 'SELECT') as auth_flows_select,
        has_table_privilege('authenticated', 'public.palanart_external_identities', 'SELECT') as ext_id_select;
 
