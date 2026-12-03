@@ -57,6 +57,15 @@ end $$;
 -- Создаём таблицы-снапшоты с текущими данными и метаданными.
 -- Это основа плана отката (не обычный ROLLBACK после COMMIT).
 
+-- 0.0. Маркер первого запуска (п. 8).
+-- Создаётся один раз. Повторный запуск видит маркер и пропускает бэкап метаданных.
+create table if not exists palanart_backup._mig21_migration_done (
+  step text primary key,
+  done_at timestamptz not null default now()
+);
+insert into palanart_backup._mig21_migration_done (step)
+values ('snapshot') on conflict (step) do nothing;
+
 -- 0.1. Данные существующих таблиц
 create table if not exists palanart_backup._mig21_profiles_backup as
 select * from public.palanart_profiles;
@@ -78,33 +87,40 @@ create table if not exists palanart_backup._mig21_policies_backup (
   primary key (table_name, policy_name)
 );
 
-insert into palanart_backup._mig21_policies_backup
-  (table_name, policy_name, cmd, roles, qual, with_check)
-select
-  n.nspname || '.' || c.relname as table_name,
-  p.polname as policy_name,
-  case p.polcmd
-    when 'r' then 'SELECT'
-    when 'a' then 'INSERT'
-    when 'w' then 'UPDATE'
-    when 'd' then 'DELETE'
-    else 'UNKNOWN'
-  end as cmd,
-  (select string_agg(r.rolname, ',' order by r.rolname)
-     from pg_roles r
-    where r.oid = any(p.polroles)) as roles,
-  pg_get_expr(p.polqual, p.polrelid) as qual,
-  pg_get_expr(p.polwithcheck, p.polrelid) as with_check
-from pg_policy p
-join pg_class c on c.oid = p.polrelid
-join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = 'public'
-  and c.relname like 'palanart_%'
-on conflict (table_name, policy_name) do update set
-  cmd = excluded.cmd,
-  roles = excluded.roles,
-  qual = excluded.qual,
-  with_check = excluded.with_check;
+do $$
+begin
+  -- П. 8: бэкап только при ПЕРВОМ запуске (маркер не создан до этого).
+  if not exists (select 1 from palanart_backup._mig21_migration_done where step = 'snapshot_policies') then
+    insert into palanart_backup._mig21_migration_done (step) values ('snapshot_policies');
+    insert into palanart_backup._mig21_policies_backup
+      (table_name, policy_name, cmd, roles, qual, with_check)
+    select
+      n.nspname || '.' || c.relname as table_name,
+      p.polname as policy_name,
+      case p.polcmd
+        when 'r' then 'SELECT'
+        when 'a' then 'INSERT'
+        when 'w' then 'UPDATE'
+        when 'd' then 'DELETE'
+        else 'UNKNOWN'
+      end as cmd,
+      (select string_agg(r.rolname, ',' order by r.rolname)
+         from pg_roles r
+        where r.oid = any(p.polroles)) as roles,
+      pg_get_expr(p.polqual, p.polrelid) as qual,
+      pg_get_expr(p.polwithcheck, p.polrelid) as with_check
+    from pg_policy p
+    join pg_class c on c.oid = p.polrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname like 'palanart_%';
+    raise notice 'snapshot: политики 2.0 сохранены (% строк)',
+      (select count(*) from palanart_backup._mig21_policies_backup);
+  else
+    raise notice 'snapshot: политики уже сохранены ранее (% строк) — пропускаю',
+      (select count(*) from palanart_backup._mig21_policies_backup);
+  end if;
+end $$;
 
 -- 0.2b. УДАЛЕНИЕ ВСЕХ СУЩЕСТВУЮЩИХ политик palanart_* (п. 6/7).
 -- Старые политики (v2.0 и ранее) имеют другие имена и НЕ дропаются схемой 2.1
@@ -137,19 +153,27 @@ create table if not exists palanart_backup._mig21_triggers_backup (
   primary key (table_name, trigger_name)
 );
 
-insert into palanart_backup._mig21_triggers_backup (table_name, trigger_name, definition)
-select
-  n.nspname || '.' || c.relname as table_name,
-  t.tgname as trigger_name,
-  pg_get_triggerdef(t.oid) as definition
-from pg_trigger t
-join pg_class c on c.oid = t.tgrelid
-join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = 'public'
-  and c.relname like 'palanart_%'
-  and not t.tgisinternal
-on conflict (table_name, trigger_name) do update set
-  definition = excluded.definition;
+do $$
+begin
+  if not exists (select 1 from palanart_backup._mig21_migration_done where step = 'snapshot_triggers') then
+    insert into palanart_backup._mig21_migration_done (step) values ('snapshot_triggers');
+    insert into palanart_backup._mig21_triggers_backup (table_name, trigger_name, definition)
+    select
+      n.nspname || '.' || c.relname as table_name,
+      t.tgname as trigger_name,
+      pg_get_triggerdef(t.oid) as definition
+    from pg_trigger t
+    join pg_class c on c.oid = t.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname like 'palanart_%'
+      and not t.tgisinternal;
+    raise notice 'snapshot: триггеры 2.0 сохранены (% строк)',
+      (select count(*) from palanart_backup._mig21_triggers_backup);
+  else
+    raise notice 'snapshot: триггеры уже сохранены ранее — пропускаю';
+  end if;
+end $$;
 
 -- 0.4. Метаданные: функции (для восстановления)
 create table if not exists palanart_backup._mig21_functions_backup (
@@ -157,16 +181,24 @@ create table if not exists palanart_backup._mig21_functions_backup (
   definition text not null
 );
 
-insert into palanart_backup._mig21_functions_backup (function_name, definition)
-select
-  n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as function_name,
-  pg_get_functiondef(p.oid) as definition
-from pg_proc p
-join pg_namespace n on n.oid = p.pronamespace
-where n.nspname = 'public'
-  and (p.proname like '%palanart%' or p.proname in ('is_admin','has_lead_to_profile','is_profile_owner','current_user_id','touch_updated_at','guard_vip_fields','guard_profile_privileged'))
-on conflict (function_name) do update set
-  definition = excluded.definition;
+do $$
+begin
+  if not exists (select 1 from palanart_backup._mig21_migration_done where step = 'snapshot_functions') then
+    insert into palanart_backup._mig21_migration_done (step) values ('snapshot_functions');
+    insert into palanart_backup._mig21_functions_backup (function_name, definition)
+    select
+      n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as function_name,
+      pg_get_functiondef(p.oid) as definition
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and (p.proname like '%palanart%' or p.proname in ('is_admin','has_lead_to_profile','is_profile_owner','current_user_id','touch_updated_at','guard_vip_fields','guard_profile_privileged'));
+    raise notice 'snapshot: функции 2.0 сохранены (% строк)',
+      (select count(*) from palanart_backup._mig21_functions_backup);
+  else
+    raise notice 'snapshot: функции уже сохранены ранее — пропускаю';
+  end if;
+end $$;
 
 -- 0.5. Метаданные: ограничения (для восстановления)
 create table if not exists palanart_backup._mig21_constraints_backup (
@@ -177,20 +209,27 @@ create table if not exists palanart_backup._mig21_constraints_backup (
   primary key (table_name, constraint_name)
 );
 
-insert into palanart_backup._mig21_constraints_backup (table_name, constraint_name, constraint_type, definition)
-select
-  n.nspname || '.' || c.relname as table_name,
-  con.conname as constraint_name,
-  con.contype as constraint_type,
-  pg_get_constraintdef(con.oid) as definition
-from pg_constraint con
-join pg_class c on c.oid = con.conrelid
-join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = 'public'
-  and c.relname like 'palanart_%'
-on conflict (table_name, constraint_name) do update set
-  constraint_type = excluded.constraint_type,
-  definition = excluded.definition;
+do $$
+begin
+  if not exists (select 1 from palanart_backup._mig21_migration_done where step = 'snapshot_constraints') then
+    insert into palanart_backup._mig21_migration_done (step) values ('snapshot_constraints');
+    insert into palanart_backup._mig21_constraints_backup (table_name, constraint_name, constraint_type, definition)
+    select
+      n.nspname || '.' || c.relname as table_name,
+      con.conname as constraint_name,
+      con.contype as constraint_type,
+      pg_get_constraintdef(con.oid) as definition
+    from pg_constraint con
+    join pg_class c on c.oid = con.conrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname like 'palanart_%';
+    raise notice 'snapshot: ограничения 2.0 сохранены (% строк)',
+      (select count(*) from palanart_backup._mig21_constraints_backup);
+  else
+    raise notice 'snapshot: ограничения уже сохранены ранее — пропускаю';
+  end if;
+end $$;
 
 -- ----------------------------------------------------------------------------
 -- 1. МИГРАЦИЯ ПРИВЯЗКИ ПРОФИЛЕЙ К auth.users (по id, не по email)
@@ -329,6 +368,35 @@ declare
   v_was_booked boolean;
   v_now_booked boolean;
 begin
+  -- ============================================================
+  -- INSERT (п. 2, 3): заказчик создаёт заявку ТОЛЬКО со статусом
+  -- 'new' и contacts_consent = false. Любое другое значение
+  -- (booked/completed/... или согласие=true) сбрасывается/отклоняется.
+  -- service_role (auth.uid() IS NULL) и админ — свободно.
+  -- ============================================================
+  if tg_op = 'INSERT' then
+    if auth.uid() is null then
+      -- Серверный контекст: согласовываем consent со статусом.
+      if new.status in ('booked','completed','done') then
+        new.contacts_consent := true;
+      end if;
+      return new;
+    end if;
+    if not public.is_admin() then
+      -- Заказчик: только status='new', consent=false.
+      if new.status <> 'new' then
+        new.status := 'new';
+      end if;
+      new.contacts_consent := false;
+    end if;
+    return new;
+  end if;
+
+  -- ============================================================
+  -- UPDATE (п. 4, 5, 6): принадлежность проверяется по OLD,
+  -- а не NEW — иначе заказчик мог бы подменить customer_user_id
+  -- на чужой uuid и получить доступ к чужой заявке.
+  -- ============================================================
   v_was_booked := old.status in ('booked','completed','done');
   v_now_booked := new.status in ('booked','completed','done');
 
@@ -349,10 +417,13 @@ begin
   end if;
 
   v_is_admin := public.is_admin();
-  v_is_customer := (new.customer_user_id = auth.uid());
+  -- П. 6: права определяются по OLD (состоянию ДО изменения), а не по NEW.
+  -- Если бы мы смотрели на new.customer_user_id, заказчик мог бы сначала
+  -- подменить customer_user_id на свой и получить право на любую заявку.
+  v_is_customer := (old.customer_user_id = auth.uid());
   v_is_performer := exists (
     select 1 from public.palanart_profiles p
-    where p.id = new.profile_id
+    where p.id = old.profile_id
       and p.user_id = auth.uid()
   );
 
@@ -361,7 +432,18 @@ begin
   end if;
 
   if not (v_is_customer or v_is_performer) then
-    raise exception 'guard_lead_status: нет прав на изменение заявки';
+    raise exception 'guard_lead_status: нет прав на изменение заявки (проверка по OLD)';
+  end if;
+
+  -- П. 4: запрет неавторизованного изменения customer_user_id и profile_id.
+  -- Только админ может переназначить заявку (редкий кейс).
+  if not v_is_admin then
+    if new.customer_user_id is distinct from old.customer_user_id then
+      raise exception 'guard_lead_status: изменение customer_user_id запрещено (только админ)';
+    end if;
+    if new.profile_id is distinct from old.profile_id then
+      raise exception 'guard_lead_status: изменение profile_id запрещено (только админ)';
+    end if;
   end if;
 
   if v_is_performer then
@@ -377,9 +459,14 @@ begin
 
   -- Заказчик: только new -> contacted / new -> cancelled.
   if new.status = old.status then
+    -- П. 5: заказчик НЕ может сам менять contacts_consent.
+    -- Согласие ставит исполнитель (при переходе в booked) или админ.
+    new.contacts_consent := old.contacts_consent;
     return new;
   end if;
   if old.status = 'new' and new.status in ('contacted','cancelled') then
+    -- При переходе в contacted/cancelled согласие тоже не меняется.
+    new.contacts_consent := old.contacts_consent;
     return new;
   end if;
   raise exception 'guard_lead_status: заказчик не может перевести заявку в статус %', new.status;
@@ -794,10 +881,19 @@ create policy "leads_select" on public.palanart_leads
   );
 
 -- Создаёт только заказчик, только от своего имени.
+-- П. 7: не-админ создаёт заявку ТОЛЬКО со status='new' и contacts_consent=false.
+-- Защита в глубину: даже если триггер guard_lead_status не сработал бы,
+-- политика сама отклоняет заявку с чужим статусом/согласием.
 drop policy if exists "leads_insert" on public.palanart_leads;
 create policy "leads_insert" on public.palanart_leads
   for insert to authenticated
-  with check (customer_user_id = auth.uid());
+  with check (
+    customer_user_id = auth.uid()
+    and (
+      public.is_admin()
+      or (status = 'new' and coalesce(contacts_consent, false) = false)
+    )
+  );
 
 -- Меняет: заказчик (отмена), исполнитель (статус), админ.
 drop policy if exists "leads_update" on public.palanart_leads;
@@ -1458,6 +1554,20 @@ grant execute on function public.handle_new_customer() to authenticated, service
 grant execute on function public.guard_profile_privileged() to authenticated, service_role;
 grant execute on function public.guard_lead_status() to authenticated, service_role;
 
+-- П. 10/11: явный REVOKE FROM PUBLIC. В Supabase по умолчанию EXECUTE на
+-- функции схемы public открыт роли PUBLIC (включая anon) — это позволяет
+-- любому клиенту вызывать SECURITY DEFINER функции через RPC. Сужаем доступ
+-- строго до ролей, перечисленных в GRANT выше.
+revoke execute on function public.is_admin() from public;
+revoke execute on function public.current_user_id() from public;
+revoke execute on function public.has_lead_to_profile(uuid) from public;
+revoke execute on function public.is_profile_owner(uuid) from public;
+revoke execute on function public.track_ad_event(uuid, text) from public;
+revoke execute on function public.touch_updated_at() from public;
+revoke execute on function public.handle_new_customer() from public;
+revoke execute on function public.guard_profile_privileged() from public;
+revoke execute on function public.guard_lead_status() from public;
+
 -- ----------------------------------------------------------------------------
 -- 15. Storage: медиафайлы (фото/видео портфолио)
 --     ЕДИНЫЙ путь: uploads/{uuid_owner}/... (п. 5). Клиент формирует путь
@@ -1504,8 +1614,23 @@ create policy "media_owner_delete" on storage.objects
     and (storage.foldername(name))[2] = auth.uid()::text
   );
 
--- Тестовая таблица-маркер из 2.0: включаем RLS для единообразия
-alter table public.palanart_test_db enable row level security;
+-- Тестовая таблица-маркер из 2.0: включаем RLS для единообразия.
+-- IF EXISTS: в боевой базе Supabase таблицы palanart_test_db НЕТ (она
+-- создаётся только local-bootstrap.sql для локальной проверки) — без IF EXISTS
+-- миграция падала бы на этой строке (п. 1).
+do $$
+begin
+  if exists (
+    select 1 from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname = 'palanart_test_db'
+  ) then
+    execute 'alter table public.palanart_test_db enable row level security';
+    raise notice 'palanart_test_db: RLS включён (таблица-маркер найдена)';
+  else
+    raise notice 'palanart_test_db отсутствует в этой базе — RLS пропущен (нормально для боевой БД)';
+  end if;
+end $$;
 
 -- ----------------------------------------------------------------------------
 -- 4. АВТОМАТИЧЕСКИЕ ПРОВЕРКИ БЕЗОПАСНОСТИ (останавливают транзакцию при сбое)

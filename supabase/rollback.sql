@@ -240,14 +240,29 @@ begin
 end $$;
 
 -- 6.2. Восстанавливаем столбные триггеры из backup.
+-- П. 9: пропускаем триггеры, чья таблица уже удалена (2.3-таблицы).
 do $$
 declare
   r record;
+  v_table_exists boolean;
 begin
   for r in select table_name, trigger_name, definition
            from palanart_backup._mig21_triggers_backup
   loop
-    execute r.definition;
+    -- Проверяем, существует ли таблица (table_name формат: 'public.palanart_xxx')
+    select exists (
+      select 1 from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = split_part(r.table_name, '.', 1)
+        and c.relname = split_part(r.table_name, '.', 2)
+    ) into v_table_exists;
+
+    if v_table_exists then
+      execute r.definition;
+    else
+      raise notice 'rollback: триггер % на % пропущен (таблица не существует)',
+        r.trigger_name, r.table_name;
+    end if;
   end loop;
 end $$;
 
