@@ -1,8 +1,35 @@
 # PALANART — Технический аудит (Блок I, п. 1–10)
-Дата: 2026-12-01 (обновлено 2026-12-02, СЕССИЯ 4). Код: github.com/palanart/palanart.github.io (ветка main, синхронизирован с origin (push выполнен 2026-12-02, тег v1.0, релиз PALANART 1.0)).
+Дата: 2026-12-01 (обновлено 2026-12-03, СЕССИЯ 6). Код: github.com/palanart/palanart.github.io (ветка main, синхронизирован с origin (push выполнен 2026-12-02, тег v1.0, релиз PALANART 1.0)).
 Резервная копия: /home/user/palanart-backup-20261202.tar.gz (45 МБ, включая .git).
 
-## СЕССИЯ 5 (2026-12-02) — UI-тестирование в реальном браузере, мобильное меню, проверка Supabase Auth
+## СЕССИЯ 6 (2026-12-03) — Схема 2.2: финальные исправления перед боевой миграцией (п. 1–12)
+### Выполнено и проверено (PostgreSQL 17, копия структуры боевой базы)
+- **П. 1 — test-rls.sql**: защита от запуска в боевой БД (маркер `palanart_test_db`), все проверки в одной транзакции (при падении база не меняется), изолированные тестовые юзеры (`*@palanart.test`) без массового удаления `auth.users`. **RLS-тесты: 51/51 PASSED.**
+- **П. 2 — rollback через MERGE**: восстановление данных из снапшота заменено с DELETE+INSERT на `MERGE ... ON CONFLICT` (upsert по PK: profiles→id, auth_flows→token_hash, ext_identities→provider+subject). Проверено: строки, созданные ПОСЛЕ миграции, сохраняются; изменения старых строк откатываются к снапшоту; удалённые возвращаются.
+- **П. 3 — FK без NOT VALID**: при откате ограничения добавляются как VALID (целостность проверяется). Проверено: `convalidated=true` на обеих FK.
+- **П. 4 — snapshot в закрытую схему**: все `_mig21_*_backup` перенесены из `public` в `palanart_backup` (USAGE только у postgres/service_role; `has_schema_privilege('authenticated')=false`; клиент через search_path=public их не видит). Старые `public._mig21_*` переносятся автоматически (идемпотентность проверена).
+- **П. 5 — OAuth-таблицы**: REVOKE SELECT/INSERT/UPDATE/DELETE для anon/authenticated (проверено через REST: 401); работают только через Edge Functions.
+- **П. 6 — согласие на контакты**: `palanart_leads.contacts_consent` + триггер `guard_lead_status` (заказчик не ставит booked/completed/done сам). Проверено в RLS-тестах.
+- **П. 7 — palanart_profiles_public**: security_invoker=off, без phone/email/user_id/data, REVOKE от public.
+- **П. 8 — атомарность**: миграция и тесты в транзакциях.
+- **П. 9 — полный цикл**: bootstrap → live-copy(2.0) → migration → schema 2.2 → RLS 51/51 → новые данные → rollback → восстановление 2.0 (8 политик идентичны эталону, функции/триггеры 2.2 удалены, регистрация работает).
+- **П. 10 — публикация**: схема 2.2 в GitHub main, коммит `021b2ca`, SHA файла `supabase/schema.sql` = `89a859b142f8a420e112bf44bb8cb47778cf24d5`.
+- **П. 11 — verify-live.sql**: read-only сценарий проверки боевой БД (12 проверок: версия схемы, contacts_consent, REVOKE OAuth, поля представления, права на palanart_backup, RLS, счётчики, админы, VIP). Протестирован на 2.0 и 2.2.
+- **П. 12 — готовность боевой базы (проверено через публичный API)**:
+  - регистрация: пользователь создаётся, но **500 «Error sending confirmation email»** (SMTP не настроен) — известный блок;
+  - восстановление пароля: HTTP 200 (письмо придёт после SMTP);
+  - **боевая база всё ещё на схеме 2.0**: существуют только palanart_profiles, palanart_auth_flows, palanart_external_identities (401); palanart_leads/quotes/reviews/favorites/notifications/complaints/ads/board_posts/admins/cities/categories — 404. Админ-панель, реклама, объявления, заявки — заработают после применения миграции.
+### Найден и исправлен баг отката
+- После отката оставались триггер `trg_handle_new_customer` на `auth.users` и 3 функции 2.2 (handle_new_customer, guard_lead_status, track_ad_event) — триггер писал в несуществующую в 2.0 таблицу palanart_customers и ломал регистрацию. Исправлено: откат удаляет триггер и полный список функций 2.2. Проверено: insert в auth.users после отката работает.
+### Файлы изменены
+- supabase/schema.sql (2.2), supabase/migration.sql (схема palanart_backup), supabase/rollback.sql (MERGE, VALID, чистка артефактов), supabase/test-rls.sql (P1), supabase/local-bootstrap.sql (мок auth.uid), supabase/verify-live.sql (новый), supabase/MIGRATION.md (документация 2.2).
+### Статус
+П. 1–11 — выполнено и проверено. П. 12 — проверено, блокировщик: SMTP + применение миграции 2.2 к боевой базе.
+### Требуется от владельца
+1. **Применить миграцию к боевой базе** (Supabase SQL Editor: migration.sql, затем verify-live.sql) — см. supabase/MIGRATION.md.
+2. **SMTP** (Authentication → SMTP Settings) для писем подтверждения/восстановления.
+3. Назначить себя админом после миграции (insert в palanart_admins).
+
 ### Выполнено
 - **UI-тесты Playwright** (п. 96–98): новый постоянный тест `tests/ui-live.test.py` — 55 проверок в реальном Chromium на трёх устройствах (desktop 1440px, Android 390px, iPhone 390px): загрузка без JS-ошибок, каталог отрисован (карточки из seed), карточка исполнителя открывается (инлайн-профиль + кнопка заявки), фильтры (поиск/город/цена), форма заявки, админка, тема (кнопка + сохранение в localStorage), мобильное меню, кнопка «Сообщить об ошибке», privacy.html. **Результат: 55/55 PASSED.**
 - **Исправлен баг мобильного меню** (п. 85): бургер не инжектится, когда `.nav` вложен в `.topbar-inner` (insertBefore требовал прямого родителя) → теперь вставка перед самим nav; бургер был под backdrop (z-70) и его нельзя было нажать для закрытия → `.topbar` z-85, `.menu-toggle` z-90 (mobile). Проверено в браузере: открыть/закрыть бургером, закрыть по фону, переход по ссылкам — всё работает.
