@@ -31,10 +31,11 @@ update palanart_backup._mig22_checkpoint set applied_at=now() where id=1;
 select 'PALANART 2.2 atomic migration committed only if every statement succeeded' as result;
 commit;
 """
-target = root / "migration.sql"
-if "--check" in sys.argv:
-    if target.read_text(encoding="utf-8") != result:
-        raise SystemExit("migration.sql is stale; run build-migration.py")
-else:
-    target.write_text(result, encoding="utf-8", newline="\n")
+for name in ("migration.sql", "migration-2.3.sql"):
+    target = root / name
+    if "--check" in sys.argv:
+        if target.read_text(encoding="utf-8") != result:
+            raise SystemExit(name + " is stale; run build-migration.py")
+    else:
+        target.write_text(result, encoding="utf-8", newline="\n")
 print("migration.sql source SHA256:", digest)

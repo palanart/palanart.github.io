@@ -32,6 +32,7 @@ const snapshot = async db => {
 ok('SQL Editor artifact has one BEGIN and one COMMIT', (migration.match(/^begin;$/gmi)||[]).length===1 && (migration.match(/^commit;$/gmi)||[]).length===1);
 ok('no psql commands in migration or rollback', !/^\s*\\/m.test(migration + rollback));
 ok('schema is embedded before COMMIT', migration.indexOf('create policy "profiles_select"') < migration.lastIndexOf('commit;'));
+ok('both SQL Editor filenames contain the same generated transaction',migration===read('migration-2.3.sql'));
 const failed = await fresh();
 const before = await counts(failed);
 const failingSql = migration.slice(0, migration.indexOf('-- BEGIN EMBEDDED SCHEMA')) + '\nselect 1/0;\ncommit;';
@@ -61,8 +62,9 @@ ok('snapshot contains all original PALANART relations', Number(await scalar(db,'
 await assert.rejects(() => db.exec(migration));
 await db.exec('rollback;');
 ok('repeated migration refuses to overwrite the baseline', true);
-await db.exec(fixture('test-rls.sql'));
-ok('existing 51-case RLS suite completed', true);
+const rlsNotices=[];
+await db.exec(fixture('test-rls.sql'),{onNotice:notice=>{if(notice.message.startsWith('PASSED'))rlsNotices.push(notice.message);}});
+ok(`existing RLS suite completed (${rlsNotices.length} actual PASSED notices)`,rlsNotices.length===50);
 
 // Regressions missing from the old suite: INSERT bypass, consent edit and FK swap.
 await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','11111111-1111-1111-1111-111111111111',false);
