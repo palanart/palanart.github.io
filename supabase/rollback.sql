@@ -5,10 +5,16 @@
 -- из snapshot-таблиц, созданных migration.sql (шаг 0).
 --
 -- Это НЕ обычный ROLLBACK после COMMIT. Это восстановление из резервной копии:
---   * _mig21_profiles_backup, _mig21_auth_flows_backup, _mig21_ext_identities_backup
---     (данные до миграции);
---   * _mig21_policies_backup, _mig21_triggers_backup, _mig21_functions_backup,
---     _mig21_constraints_backup (метаданные до миграции).
+--   * palanart_backup._mig21_profiles_backup, palanart_backup._mig21_auth_flows_backup,
+--     palanart_backup._mig21_ext_identities_backup (данные до миграции);
+--   * palanart_backup._mig21_policies_backup, palanart_backup._mig21_triggers_backup,
+--     palanart_backup._mig21_functions_backup, palanart_backup._mig21_constraints_backup
+--     (метаданные до миграции).
+--
+-- DАТА ВОССТАНАВЛИВАЕТСЯ ЧЕРЕЗ MERGE (P2):
+--   * строки, существовавшие ДО миграции — приводятся к состоянию снапшота;
+--   * строки, созданные ПОСЛЕ миграции — СОХРАНЯЮТСЯ (не теряются);
+--   * конфликты по PK невозможны (PK уникален).
 --
 -- ПОРЯДОК ВАЖЕН (зависимости):
 --   1. Удалить ВСЕ текущие (2.1) политики palanart_* — они ссылаются на
@@ -53,57 +59,83 @@ begin
 end $$;
 
 -- ----------------------------------------------------------------------------
--- 2. ВОССТАНОВЛЕНИЕ ДАННЫХ (из snapshot)
+-- 2. ВОССТАНОВЛЕНИЕ ДАННЫХ (из snapshot) — MERGE, без потери новых строк (P2)
 -- ----------------------------------------------------------------------------
--- ПОЛНОЕ ВОССТАНОВЛЕНИЕ: таблица приводится к точному состоянию до миграции.
--- DELETE + INSERT из snapshot. Строки, созданные после миграции, откатываются
--- (это и есть смысл rollback — возврат к предыдущему состоянию).
+-- MERGE (upsert по PK):
+--   * строки из снапшота (существовали до миграции) — значения восстанавливаются;
+--   * новые строки (созданы после миграции) — остаются без изменений;
+--   * строки, удалённые после миграции — возвращаются (insert).
+-- FK на auth.users временно снимаем, чтобы MERGE не проверял их, затем
+-- возвращаем как VALID (P3: без NOT VALID — существующие строки валидируются).
 
--- 2.1. Профили.
---     FK (id -> auth.users.id) и (user_id -> auth.users.id) временно отключаем:
---     в тестовом цикле auth.users может быть очищен, а в боевой базе
---     пользователь существует. Отключение делает откат устойчивым к обоим
---     сценариям. Удаляем обе FK явно по именам (после миграции их две).
+-- 2.1. Профили — MERGE по PK (id).
+--     Триггер touch (updated_at := now()) временно отключаем, чтобы
+--     восстановленное updated_at из снапшота не перезаписывалось.
+--     Гвард priv_guard не мешает: в SQL Editor auth.uid() IS NULL (service-контекст).
+--     FK (id -> auth.users.id) и (user_id -> auth.users.id) временно отключаем
+--     (после миграции их две), после MERGE возвращаем FK id как VALID (P3).
+alter table public.palanart_profiles disable trigger trg_palanart_profiles_touch;
+
 alter table public.palanart_profiles drop constraint if exists palanart_profiles_id_fkey;
 alter table public.palanart_profiles drop constraint if exists palanart_profiles_user_id_fkey;
 
-delete from public.palanart_profiles;
-insert into public.palanart_profiles
-  (id, full_name, role, city, phone, email, created_at, updated_at)
-select id, full_name, role, city, phone, email, created_at, updated_at
-from public._mig21_profiles_backup;
+merge into public.palanart_profiles t
+using palanart_backup._mig21_profiles_backup s
+  on t.id = s.id
+when matched then update set
+  full_name  = s.full_name,
+  role       = s.role,
+  city       = s.city,
+  phone      = s.phone,
+  email      = s.email,
+  created_at = s.created_at,
+  updated_at = s.updated_at,
+  user_id    = s.id
+when not matched then insert
+  (id, full_name, role, city, phone, email, created_at, updated_at, user_id)
+  values (s.id, s.full_name, s.role, s.city, s.phone, s.email,
+          s.created_at, s.updated_at, s.id);
 
--- Возвращаем FK id (боевая структура). NOT VALID: не проверяем существующие
--- строки (в боевой базе они валидны; в тесте auth.users может быть очищен),
--- но контролируем новые записи. FK user_id отпадёт вместе с колонкой в секции 3.
+-- FK id: VALID — все существующие строки проходят проверку (P3).
+-- FK user_id отпадёт вместе с колонкой в секции 3.
 alter table public.palanart_profiles
   add constraint palanart_profiles_id_fkey
-  foreign key (id) references auth.users(id) on delete cascade
-  not valid;
+  foreign key (id) references auth.users(id) on delete cascade;
 
--- 2.2. Auth flows
-delete from public.palanart_auth_flows;
-insert into public.palanart_auth_flows
+alter table public.palanart_profiles enable trigger trg_palanart_profiles_touch;
+
+-- 2.2. Auth flows — MERGE по PK (token_hash).
+--     Новые потоки OAuth, созданные после миграции, сохраняются.
+merge into public.palanart_auth_flows t
+using palanart_backup._mig21_auth_flows_backup s
+  on t.token_hash = s.token_hash
+when matched then update set
+  provider   = s.provider,
+  created_at = s.created_at
+when not matched then insert
   (token_hash, provider, created_at)
-select token_hash, provider, created_at
-from public._mig21_auth_flows_backup;
+  values (s.token_hash, s.provider, s.created_at);
 
--- 2.3. External identities.
---     FK user_id -> auth.users(id) временно отключаем (тот же сценарий, что и
---     для профилей: в тесте auth.users очищен). Возвращаем NOT VALID.
+-- 2.3. External identities — MERGE по PK (provider, subject).
+--     FK user_id -> auth.users(id) временно отключаем, после MERGE возвращаем
+--     как VALID (P3). ON DELETE CASCADE — как в боевой структуре 2.0 и 2.2
+--     (в старой версии отката ошибочно было SET NULL).
 alter table public.palanart_external_identities
   drop constraint if exists palanart_external_identities_user_id_fkey;
 
-delete from public.palanart_external_identities;
-insert into public.palanart_external_identities
+merge into public.palanart_external_identities t
+using palanart_backup._mig21_ext_identities_backup s
+  on t.provider = s.provider and t.subject = s.subject
+when matched then update set
+  user_id    = s.user_id,
+  created_at = s.created_at
+when not matched then insert
   (provider, subject, user_id, created_at)
-select provider, subject, user_id, created_at
-from public._mig21_ext_identities_backup;
+  values (s.provider, s.subject, s.user_id, s.created_at);
 
 alter table public.palanart_external_identities
   add constraint palanart_external_identities_user_id_fkey
-  foreign key (user_id) references auth.users(id) on delete set null
-  not valid;
+  foreign key (user_id) references auth.users(id) on delete cascade;
 
 -- ----------------------------------------------------------------------------
 -- 3. УДАЛЕНИЕ СЛУЖЕБНОЙ КОЛОНКИ user_id (созданной 2.1)
@@ -153,7 +185,7 @@ declare
 begin
   for r in
     select table_name, policy_name, cmd, roles, qual, with_check
-    from public._mig21_policies_backup
+    from palanart_backup._mig21_policies_backup
   loop
     select array_agg(trim(x)) into v_roles
     from unnest(string_to_array(r.roles, ',')) as x;
@@ -176,7 +208,9 @@ end $$;
 -- ----------------------------------------------------------------------------
 -- 6. ВОССТАНОВЛЕНИЕ ТРИГГЕРОВ (из snapshot)
 -- ----------------------------------------------------------------------------
--- 6.1. Удаляем текущие триггеры palanart_* (созданные 2.1).
+-- 6.1. Удаляем текущие триггеры palanart_* (созданные 2.1/2.2).
+--     Плюс триггер 2.2 на auth.users (trg_handle_new_customer): в 2.0 его не было,
+--     а функция пишет в palanart_customers — если оставить, сломает регистрацию.
 do $$
 declare
   r record;
@@ -189,8 +223,9 @@ begin
     from pg_trigger t
     join pg_class c on c.oid = t.tgrelid
     join pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'public' and c.relname like 'palanart_%'
-      and not t.tgisinternal
+    where not t.tgisinternal
+      and ((n.nspname = 'public' and c.relname like 'palanart_%')
+        or (n.nspname = 'auth' and t.tgname = 'trg_handle_new_customer'))
   loop
     execute format('drop trigger if exists %I on %s', r.tgname, r.full_table);
   end loop;
@@ -202,7 +237,7 @@ declare
   r record;
 begin
   for r in select table_name, trigger_name, definition
-           from public._mig21_triggers_backup
+           from palanart_backup._mig21_triggers_backup
   loop
     execute r.definition;
   end loop;
@@ -225,10 +260,11 @@ begin
       and (p.proname like '%palanart%' or p.proname in
            ('is_admin','has_lead_to_profile','is_profile_owner',
             'current_user_id','touch_updated_at','guard_vip_fields',
-            'guard_profile_privileged'))
+            'guard_profile_privileged','guard_lead_status',
+            'handle_new_customer','track_ad_event'))
   loop
     select exists (
-      select 1 from public._mig21_functions_backup
+      select 1 from palanart_backup._mig21_functions_backup
       where function_name like r.full_name || '%'
     ) into v_exists;
 
@@ -243,7 +279,7 @@ do $$
 declare
   r record;
 begin
-  for r in select definition from public._mig21_functions_backup
+  for r in select definition from palanart_backup._mig21_functions_backup
   loop
     execute r.definition;
   end loop;
@@ -269,7 +305,7 @@ begin
     where n.nspname = 'public' and c.relname like 'palanart_%'
   loop
     select exists (
-      select 1 from public._mig21_constraints_backup
+      select 1 from palanart_backup._mig21_constraints_backup
       where constraint_name = r.conname
     ) into v_exists;
 
@@ -282,9 +318,8 @@ end $$;
 
 -- 8.2. Восстанавливаем столбные ограничения из backup.
 --     Сначала DROP (ограничение могло сохраниться), потом ADD.
---     FK-ограничения добавляем NOT VALID: не валидируем существующие строки
---     (в боевой базе они валидны; в тесте auth.users может быть очищен),
---     но контролируем новые записи.
+--     FK-ограничения добавляем как VALID (P3): существующие строки проходят
+--     проверку целостности (auth.users не очищается — см. test-rls.sql P1).
 do $$
 declare
   r record;
@@ -292,13 +327,10 @@ declare
   v_def text;
 begin
   for r in select table_name, constraint_name, definition
-           from public._mig21_constraints_backup
+           from palanart_backup._mig21_constraints_backup
   loop
     select split_part(r.table_name, '.', 2) into v_table;
     v_def := r.definition;
-    if lower(v_def) like 'foreign key%' then
-      v_def := v_def || ' not valid';
-    end if;
     execute format('alter table %s drop constraint if exists %I',
       v_table, r.constraint_name);
     execute format('alter table %s add constraint %I %s',
@@ -314,13 +346,16 @@ drop view if exists public.palanart_profiles_public;
 -- ----------------------------------------------------------------------------
 -- 10. УДАЛЕНИЕ SNAPSHOT-ТАБЛИЦ (после успешного отката)
 -- ----------------------------------------------------------------------------
-drop table if exists public._mig21_profiles_backup;
-drop table if exists public._mig21_auth_flows_backup;
-drop table if exists public._mig21_ext_identities_backup;
-drop table if exists public._mig21_policies_backup;
-drop table if exists public._mig21_triggers_backup;
-drop table if exists public._mig21_functions_backup;
-drop table if exists public._mig21_constraints_backup;
+drop table if exists palanart_backup._mig21_profiles_backup;
+drop table if exists palanart_backup._mig21_auth_flows_backup;
+drop table if exists palanart_backup._mig21_ext_identities_backup;
+drop table if exists palanart_backup._mig21_policies_backup;
+drop table if exists palanart_backup._mig21_triggers_backup;
+drop table if exists palanart_backup._mig21_functions_backup;
+drop table if exists palanart_backup._mig21_constraints_backup;
+
+-- Схема остаётся (пустая) — повторная миграция создаст в ней новые снапшоты.
+-- Если нужен полный сброс: drop schema if exists palanart_backup cascade;
 
 commit;
 
@@ -329,5 +364,6 @@ commit;
 --   a) Схема вернулась к состоянию ДО 2.1 (столбные PK/FK, политики, функции,
 --      триггеры, ограничения, данные).
 --   b) Подтверждение e-mail ВКЛЮЧЕНО (не трогалось).
---   c) При повторной миграции: migration.sql (создаст новые snapshot-таблицы).
+--   c) При повторной миграции: migration.sql (создаст новые snapshot-таблицы
+--      в схеме palanart_backup; старые public._mig21_* перенесёт автоматически).
 -- ============================================================================

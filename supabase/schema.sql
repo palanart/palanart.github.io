@@ -1,4 +1,15 @@
 -- ============================================================================
+-- PALANART — схема Supabase, версия 2.2 (2026-12-03, финальная перед боевой миграцией)
+-- Изменения 2.1 → 2.2:
+--   * palanart_leads.contacts_consent — согласие исполнителя на раскрытие
+--     контактов; триггер guard_lead_status запрещает заказчику самому ставить
+--     booked/completed/done (п. 6).
+--   * has_lead_to_profile: контакты только при contacts_consent = true.
+--   * OAuth-таблицы: REVOKE DML от anon/authenticated (защита в глубину, п. 5)
+--     поверх RLS (только service_role).
+--   * Публичное представление: явный owner postgres, security_invoker = off,
+--     аудит возвращаемых полей (п. 7).
+-- ============================================================================
 -- PALANART — схема Supabase, версия 2.1 (2026-12-02)
 -- ============================================================================
 -- Построена по РЕАЛЬНОЙ структуре боевой базы (проверено через REST API):
@@ -89,11 +100,17 @@ set search_path = public, pg_temp
 stable
 as $$
 begin
+  -- Контакты исполнителя раскрываются заказчику ТОЛЬКО когда:
+  --   a) заявка в статусе booked/completed/done И
+  --   b) исполнитель явно дал согласие (contacts_consent = true).
+  -- Статусы booked/completed/done заказчик сам себе поставить не может
+  -- (триггер guard_lead_status) — их выставляет исполнитель или админ.
   return exists (
     select 1 from public.palanart_leads l
     where l.profile_id = p_profile_id
       and l.customer_user_id = auth.uid()
       and l.status in ('booked','completed','done')
+      and l.contacts_consent = true
   );
 end;
 $$;
@@ -134,6 +151,82 @@ as $$
 begin
   new.updated_at := now();
   return new;
+end;
+$$;
+
+-- Защита статусов заявки (п. 6): заказчик НЕ может сам перевести заявку в
+-- booked/completed/done (ради получения контактов исполнителя). Эти статусы
+-- выставляет исполнитель (по своей карточке) или админ. При переходе в
+-- booked/completed/done согласие на раскрытие контактов ставится автоматически
+-- (это и есть действие исполнителя); при уходе из этих статусов — сбрасывается.
+-- Заказчику разрешены: new -> contacted (уточнение), new -> cancelled (отмена).
+create or replace function public.guard_lead_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_is_admin boolean;
+  v_is_customer boolean;
+  v_is_performer boolean;
+  v_was_booked boolean;
+  v_now_booked boolean;
+begin
+  v_was_booked := old.status in ('booked','completed','done');
+  v_now_booked := new.status in ('booked','completed','done');
+
+  -- Серверный контекст: service_role (Edge Functions, админ-панель через
+  -- service key) и postgres (SQL Editor, миграции). JWT service_role не несёт
+  -- sub-claim, поэтому auth.uid() IS NULL — надёжный признак (подтверждено в
+  -- боевом Supabase). Внутри SECURITY DEFINER current_user всегда = владелец
+  -- (postgres), поэтому по нему ориентироваться нельзя.
+  -- Проверка прав не нужна, но согласие синхронизируется со статусом.
+  if auth.uid() is null then
+    if v_now_booked and not v_was_booked then
+      new.contacts_consent := true;
+    end if;
+    if v_was_booked and not v_now_booked then
+      new.contacts_consent := false;
+    end if;
+    return new;
+  end if;
+
+  v_is_admin := public.is_admin();
+  v_is_customer := (new.customer_user_id = auth.uid());
+  v_is_performer := exists (
+    select 1 from public.palanart_profiles p
+    where p.id = new.profile_id
+      and p.user_id = auth.uid()
+  );
+
+  if v_is_admin then
+    return new;
+  end if;
+
+  if not (v_is_customer or v_is_performer) then
+    raise exception 'guard_lead_status: нет прав на изменение заявки';
+  end if;
+
+  if v_is_performer then
+    -- Исполнитель: любые переходы; согласие = факт перехода в booked-статусы.
+    if v_now_booked and not v_was_booked then
+      new.contacts_consent := true;
+    end if;
+    if v_was_booked and not v_now_booked then
+      new.contacts_consent := false;
+    end if;
+    return new;
+  end if;
+
+  -- Заказчик: только new -> contacted / new -> cancelled.
+  if new.status = old.status then
+    return new;
+  end if;
+  if old.status = 'new' and new.status in ('contacted','cancelled') then
+    return new;
+  end if;
+  raise exception 'guard_lead_status: заказчик не может перевести заявку в статус %', new.status;
 end;
 $$;
 
@@ -191,6 +284,7 @@ end;
 $$;
 revoke execute on function public.guard_profile_privileged() from public;
 grant execute on function public.guard_profile_privileged() to authenticated, service_role;
+grant execute on function public.guard_lead_status() to authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 1. Таблица администраторов (создать первой — от неё зависит is_admin())
@@ -361,10 +455,13 @@ create index if not exists idx_palanart_auth_flows_provider on public.palanart_a
 
 alter table public.palanart_auth_flows enable row level security;
 
--- Чувствительная OAuth-таблица: прямой клиентский доступ ЗАКРЫТ (п. 7).
+-- Чувствительная OAuth-таблица: прямой клиентский доступ ЗАКРЫТ (п. 5/7).
 -- CRUD только service_role (Edge Functions: генерация state, обмен кода на
 -- токен, запись результата). Клиент (anon/authenticated) таблицу не видит
 -- и не пишет — token_hash/state/status недоступны через REST API.
+-- Защита в глубину: даже если RLS отключат, DML-права у клиента отсутствуют.
+revoke select, insert, update, delete on public.palanart_auth_flows from anon, authenticated;
+grant select, insert, update, delete on public.palanart_auth_flows to service_role;
 drop policy if exists "auth_flows_select" on public.palanart_auth_flows;
 create policy "auth_flows_select" on public.palanart_auth_flows
   for select to service_role using (true);
@@ -395,12 +492,12 @@ create index if not exists idx_palanart_external_identities_user on public.palan
 
 alter table public.palanart_external_identities enable row level security;
 
--- Чувствительная OAuth-таблица: прямой клиентский доступ закрыт (п. 8).
--- Видит/пишет только владелец (user_id = auth.uid()) и админ. subject
--- (внешний ID провайдера) не виден другим пользователям.
--- Чувствительная OAuth-таблица: прямой клиентский доступ ЗАКРЫТ (п. 7).
+-- Чувствительная OAuth-таблица: прямой клиентский доступ ЗАКРЫТ (п. 5).
 -- CRUD только service_role (Edge Function). subject (внешний ID провайдера)
 -- не виден другим пользователям через REST API.
+-- Защита в глубину: даже если RLS отключат, DML-права у клиента отсутствуют.
+revoke select, insert, update, delete on public.palanart_external_identities from anon, authenticated;
+grant select, insert, update, delete on public.palanart_external_identities to service_role;
 drop policy if exists "ext_id_select" on public.palanart_external_identities;
 create policy "ext_id_select" on public.palanart_external_identities
   for select to service_role using (true);
@@ -499,9 +596,20 @@ create table if not exists public.palanart_leads (
   contact_email text,
   status text not null default 'new'
     check (status in ('new','contacted','in_progress','quoted','replied','accepted','declined','booked','completed','done','cancelled')),
+  contacts_consent boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Доводим до нужных приложению колонок (не-деструктивно).
+alter table public.palanart_leads add column if not exists contacts_consent boolean not null default false;
+
+-- Бэкап-заполнение: заявки, уже в booked/completed/done до 2.2, считаются
+-- согласованными (статус мог выставить только исполнитель/админ).
+update public.palanart_leads
+set contacts_consent = true
+where status in ('booked','completed','done')
+  and coalesce(contacts_consent, false) = false;
 
 create index if not exists idx_palanart_leads_customer on public.palanart_leads (customer_user_id);
 create index if not exists idx_palanart_leads_profile on public.palanart_leads (profile_id);
@@ -511,6 +619,11 @@ drop trigger if exists trg_palanart_leads_touch on public.palanart_leads;
 create trigger trg_palanart_leads_touch
   before update on public.palanart_leads
   for each row execute function public.touch_updated_at();
+
+drop trigger if exists trg_palanart_leads_guard on public.palanart_leads;
+create trigger trg_palanart_leads_guard
+  before update on public.palanart_leads
+  for each row execute function public.guard_lead_status();
 
 alter table public.palanart_leads enable row level security;
 
@@ -1116,6 +1229,21 @@ create policy "portfolio_delete" on public.palanart_portfolio_items
 -- SECURITY INVOKER OFF: аноним читает опубликованные карточки через view
 -- (фильтр status='published' в самом view). Прямое чтение palanart_profiles
 -- анонимом запрещено RLS.
+-- ПУБЛИЧНОЕ ПРЕДСТАВЛЕНИЕ КАТАЛОГА (п. 7, аудит 2.2):
+--   * security_invoker = off — запрос выполняется от имени владельца
+--     представления (postgres), а не вызывающего. Это НАМЕРЕННО: каталог
+--     должен отдавать опубликованные карточки анонимам, чьи прямые
+--     SELECT-права на palanart_profiles отсутствуют (RLS).
+--   * Владелец: postgres (создаётся DDL-ролью Supabase). Проверка:
+--     select pg_get_userbyid(c.relowner) from pg_class c
+--      where c.relname = 'palanart_profiles_public';
+--   * Возвращаемые поля (только публичные): id, local_id, name, full_name,
+--     role, slug, category, city, price_min, price_max, description,
+--     photo_url, portfolio, videos, skills, languages, is_vip, vip_until,
+--     featured, rating, reviews_count, created_at.
+--     НЕ возвращаются: phone, email, user_id, data, status, contacts_*.
+--   * Фильтр status = 'published' зашит в само представление.
+--   * GRANT: select только anon + authenticated (ниже).
 create or replace view public.palanart_profiles_public
 with (security_invoker = off)
 as
@@ -1132,6 +1260,7 @@ from public.palanart_profiles
 where status = 'published';
 
 grant select on public.palanart_profiles_public to anon, authenticated;
+revoke all on public.palanart_profiles_public from public;
 
 -- ----------------------------------------------------------------------------
 -- 14. Права доступа (GRANT) — без них PostgREST отвечает 401 (code 42501)
@@ -1139,10 +1268,11 @@ grant select on public.palanart_profiles_public to anon, authenticated;
 
 grant usage on schema public to anon, authenticated, service_role;
 
+-- OAuth-таблицы (palanart_auth_flows, palanart_external_identities) НЕ входят
+-- в общий GRANT: их права задаются точечно в секции 12 (REVOKE от клиента +
+-- GRANT только service_role), чтобы защита в глубину не затиралась.
 grant select, insert, update, delete on
   public.palanart_profiles,
-  public.palanart_auth_flows,
-  public.palanart_external_identities,
   public.palanart_customers,
   public.palanart_leads,
   public.palanart_quotes,
@@ -1170,6 +1300,7 @@ grant execute on function public.track_ad_event(uuid, text) to anon, authenticat
 grant execute on function public.touch_updated_at() to authenticated, service_role;
 grant execute on function public.handle_new_customer() to authenticated, service_role;
 grant execute on function public.guard_profile_privileged() to authenticated, service_role;
+grant execute on function public.guard_lead_status() to authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 15. Storage: медиафайлы (фото/видео портфолио)
@@ -1218,7 +1349,7 @@ create policy "media_owner_delete" on storage.objects
   );
 
 -- ============================================================================
--- КОНЕЦ СХЕМЫ 2.1
+-- КОНЕЦ СХЕМЫ 2.2
 -- Проверка после применения: supabase/test-rls.sql (локально) или
--- supabase/tests-rql.md (в боевой базе).
+-- supabase/verify-live.sql (боевая база, read-only, без удаления пользователей).
 -- ============================================================================

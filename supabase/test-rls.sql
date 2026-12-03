@@ -1,5 +1,5 @@
 -- ============================================================
--- PALANART — интеграционный тест RLS для схемы 2.1
+-- PALANART — интеграционный тест RLS для схемы 2.2
 -- РЕАЛЬНАЯ структура боевой базы:
 --   palanart_profiles: PK (id), FK (id) REFERENCES auth.users(id);
 --     роли client/artist/admin; user_id — служебная колонка.
@@ -9,14 +9,40 @@
 --   + админ + новый пользователь F (тест INSERT-гарда).
 --   B, D — опубликованные; E — черновик (pending).
 --   A подаёт заявки на карточки B и D.
+--
+-- БЕЗОПАСНОСТЬ ЗАПУСКА (п. 1):
+--   * Тест работает ТОЛЬКО в тестовой базе с маркером
+--     public.palanart_test_db (создаётся local-bootstrap.sql).
+--     В боевой базе без маркера тест падает ДО каких-либо изменений.
+--   * Все проверки выполняются в ОДНОЙ транзакции (BEGIN ... COMMIT).
+--     При любом FAILED (ON_ERROR_STOP) транзакция откатывается —
+--     база остаётся в исходном состоянии.
+--   * Массовое удаление auth.users запрещено: удаляются только
+--     изолированные тестовые пользователи (email *@palanart.test),
+--     созданные этим тестом.
 -- Запуск:
 --   createdb palanart_review
 --   psql -d palanart_review -f supabase/local-bootstrap.sql
+--   psql -d palanart_review -f supabase/live-copy.sql   (копия боевой структуры)
+--   psql -d palanart_review -f supabase/migration.sql
 --   psql -d palanart_review -f supabase/schema.sql
 --   psql -d palanart_review -f supabase/test-rls.sql
--- Ожидание: все PASSED и в конце "RLS TEST 2.1: ALL PASSED".
+-- Ожидание: все PASSED и в конце "RLS TEST 2.2: ALL PASSED".
 -- ============================================================
 \set ON_ERROR_STOP on
+
+-- Защита от запуска в боевой базе: маркер тестовой БД обязателен.
+do $$
+begin
+  if not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                 where n.nspname = 'public' and c.relname = 'palanart_test_db') then
+    raise exception
+      'TEST-RLS: база не помечена как тестовая (нет public.palanart_test_db). Запуск в боевой базе запрещён. Создайте копию: CREATE DATABASE palanart_review; и примените local-bootstrap.sql.';
+  end if;
+end $$;
+
+-- Все тесты в одной транзакции: при падении — полный откат.
+begin;
 
 -- ---------- сброс тестовых данных ----------
 delete from public.palanart_notifications;
@@ -35,7 +61,10 @@ delete from public.palanart_profiles;
 delete from public.palanart_customers;
 delete from public.palanart_admins;
 delete from storage.objects;
-delete from auth.users;
+-- Изолированные тестовые пользователи: массовое удаление auth.users
+-- ЗАПРЕЩЕНО (п. 1) — чистим только своих тестовых (email *@palanart.test),
+-- чтобы не затереть существующих пользователей (в т.ч. в копии боевой БД).
+delete from auth.users where email like '%@palanart.test';
 
 -- ---------- 7 аккаунтов ----------
 insert into auth.users (id, email) values
@@ -80,6 +109,7 @@ values ('66666666-6666-6666-6666-666666666666', '66666666-6666-6666-6666-6666666
 -- ============================================================
 -- Бутстрап админа через service_role (первый админ создаётся серверным кодом)
 set role service_role;
+select set_config('request.jwt.claim.sub', '', false);
 insert into public.palanart_admins (user_id, email, name)
 values ('33333333-3333-3333-3333-333333333333', 'admin@palanart.test', 'Владелец');
 
@@ -191,9 +221,11 @@ begin
 end $$;
 
 -- П. 6 (положительный): контакты исполнителя раскрываются заказчику только
--- после ПОДТВЕРЖДЕНИЯ БРОНИ (booked). На этапах new/quoted (переговоры) — скрыты.
+-- после ПОДТВЕРЖДЕНИЯ БРОНИ (booked) ИСПОЛНИТЕЛЕМ (явное согласие).
+-- На этапах new/quoted/contacted (переговоры) — скрыты.
 -- Стадия 1: заявка B = quoted (исполнитель прислал цитату) -> контакты скрыты
 set role service_role;
+select set_config('request.jwt.claim.sub', '', false);
 update public.palanart_leads set status = 'quoted'
  where customer_user_id = '11111111-1111-1111-1111-111111111111'
    and profile_id = '22222222-2222-2222-2222-222222222222';
@@ -207,26 +239,64 @@ begin
   if n = 0 then raise notice 'PASSED A: на этапе цитаты (quoted) контакты B ещё скрыты';
   else raise exception 'FAILED A: на этапе quoted контакты B раскрыты (n=%)', n; end if;
 end $$;
--- Стадия 2: бронь подтверждена (booked) -> контакты раскрыты
-set role service_role;
-update public.palanart_leads set status = 'booked'
- where customer_user_id = '11111111-1111-1111-1111-111111111111'
-   and profile_id = '22222222-2222-2222-2222-222222222222';
+-- П. 6 (2.2): заказчик НЕ может сам перевести заявку в booked/completed/done
+do $$
+begin
+  update public.palanart_leads set status = 'booked'
+   where customer_user_id = '11111111-1111-1111-1111-111111111111'
+     and profile_id = '22222222-2222-2222-2222-222222222222';
+  raise exception 'FAILED A (2.2): заказчик сам перевёл заявку в booked';
+exception when others then
+  if position('guard_lead_status' in coalesce(sqlerrm, '')) > 0
+    then raise notice 'PASSED A (2.2): заказчик не смог сам выставить booked (guard_lead_status)';
+  else raise; end if;
+end $$;
+-- Заказчик может перевести заявку в contacted (уточнение)
+do $$
+declare v_status text;
+begin
+  update public.palanart_leads set status = 'contacted'
+   where customer_user_id = '11111111-1111-1111-1111-111111111111'
+     and profile_id = '55555555-5555-5555-5555-555555555555';
+  select status into v_status from public.palanart_leads
+   where customer_user_id = '11111111-1111-1111-1111-111111111111'
+     and profile_id = '55555555-5555-5555-5555-555555555555';
+  if v_status = 'contacted' then raise notice 'PASSED A (2.2): заказчик перевёл заявку в contacted';
+  else raise exception 'FAILED A (2.2): заказчик не перевёл заявку в contacted (status=%)', v_status; end if;
+end $$;
+-- Стадия 2: ИСПОЛНИТЕЛЬ B подтверждает бронь (booked) -> согласие ставится
+-- автоматически (триггер guard_lead_status), контакты раскрыты
+set role authenticated;
+select set_config('request.jwt.claim.sub', '22222222-2222-2222-2222-222222222222', false);
+do $$
+declare v_status text; v_consent boolean;
+begin
+  update public.palanart_leads set status = 'booked'
+   where customer_user_id = '11111111-1111-1111-1111-111111111111'
+     and profile_id = '22222222-2222-2222-2222-222222222222';
+  select status, contacts_consent into v_status, v_consent
+   from public.palanart_leads
+   where customer_user_id = '11111111-1111-1111-1111-111111111111'
+     and profile_id = '22222222-2222-2222-2222-222222222222';
+  if v_status = 'booked' and v_consent = true
+    then raise notice 'PASSED B (2.2): исполнитель подтвердил бронь, согласие на контакты=true';
+  else raise exception 'FAILED B (2.2): статус=%, consent=%', v_status, v_consent; end if;
+end $$;
 set role authenticated;
 select set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
 do $$
 declare n int;
 begin
-  -- заявка на B теперь 'booked' -> A видит карточку B с контактами
+  -- заявка на B теперь 'booked' + consent -> A видит карточку B с контактами
   select count(*) into n from public.palanart_profiles
    where id = '22222222-2222-2222-2222-222222222222';
   if n = 1 then raise notice 'PASSED A: после подтверждения брони (booked) контакты B раскрыты';
   else raise exception 'FAILED A: после booked контакты B не раскрыты (n=%)', n; end if;
-  -- заявка на D всё ещё 'new' -> A НЕ видит карточку D
+  -- заявка на D всё ещё 'contacted' (не booked) -> A НЕ видит карточку D
   select count(*) into n from public.palanart_profiles
    where id = '55555555-5555-5555-5555-555555555555';
-  if n = 0 then raise notice 'PASSED A: заявка D (new) — контакты D скрыты';
-  else raise exception 'FAILED A: заявка D (new) раскрыла контакты D'; end if;
+  if n = 0 then raise notice 'PASSED A: заявка D (contacted) — контакты D скрыты';
+  else raise exception 'FAILED A: заявка D (contacted) раскрыла контакты D'; end if;
 end $$;
 
 -- A видит карточки B и D в ПУБЛИЧНОМ каталоге (без контактов)
@@ -409,6 +479,7 @@ end $$;
 -- Симуляция боевой ситуации: профиль существует, user_id = NULL,
 -- id совпадает с auth.users.id. Миграция должна заполнить user_id = id.
 set role service_role;
+select set_config('request.jwt.claim.sub', '', false);
 insert into public.palanart_profiles (id, user_id, full_name, name, role, city, status)
 values ('66666666-6666-6666-6666-666666666666', null, 'Артист Е (дубль)', 'Артист Е (дубль)', 'artist', 'Казань', 'pending')
 on conflict (id) do update set user_id = null;
@@ -441,6 +512,7 @@ values ('66666666-6666-6666-6666-666666666666', '66666666-6666-6666-6666-6666666
 -- B создаёт OAuth-flow (PK token_hash)
 -- П. 7: OAuth-запись делает SERVICE_ROLE (Edge Function), а не клиент.
 set role service_role;
+select set_config('request.jwt.claim.sub', '', false);
 insert into public.palanart_auth_flows (token_hash, provider, user_id)
 values ('sha256-flow-b-001', 'telegram', '22222222-2222-2222-2222-222222222222');
 insert into public.palanart_external_identities (provider, subject, user_id)
@@ -453,56 +525,61 @@ begin
   if n = 1 then raise notice 'PASSED service_role: Edge Function записала OAuth-flow';
   else raise exception 'FAILED service_role: OAuth-flow не записан'; end if;
 end $$;
--- Б (клиент) НЕ видит OAuth-таблицы напрямую (п. 7)
+-- Б (клиент) НЕ имеет прямого доступа к OAuth-таблицам (п. 7): REVOKE -> permission denied
 set role authenticated;
 select set_config('request.jwt.claim.sub', '22222222-2222-2222-2222-222222222222', false);
 do $$
-declare n int;
 begin
-  select count(*) into n from public.palanart_auth_flows;
-  if n = 0 then raise notice 'PASSED B: OAuth-flows скрыты от клиента (п. 7)';
-  else raise exception 'FAILED B: клиент видит OAuth-flows (n=%)', n; end if;
-  select count(*) into n from public.palanart_external_identities;
-  if n = 0 then raise notice 'PASSED B: внешние идентичности скрыты от клиента (п. 7)';
-  else raise exception 'FAILED B: клиент видит идентичности (n=%)', n; end if;
+  begin
+    perform 1 from public.palanart_auth_flows;
+    raise exception 'FAILED B: клиент прочитал OAuth-flows (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED B: OAuth-flows закрыты от клиента (permission denied, п. 7)';
+  end;
+  begin
+    perform 1 from public.palanart_external_identities;
+    raise exception 'FAILED B: клиент прочитал идентичности (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED B: внешние идентичности закрыты от клиента (permission denied, п. 7)';
+  end;
 end $$;
 -- B НЕ может сам записать OAuth-flow (INSERT только service_role)
 do $$
 begin
-  insert into public.palanart_auth_flows (token_hash, provider, user_id)
-  values ('sha256-flow-b-self', 'telegram', '22222222-2222-2222-2222-222222222222');
-  raise notice 'PASSED B: INSERT в OAuth-flows отклонён RLS (0 строк)';
-exception when others then
-  if sqlerrm like '%row-level security%' then
-    raise notice 'PASSED B: INSERT в OAuth-flows отклонён RLS';
-  else
-    raise;
-  end if;
+  begin
+    insert into public.palanart_auth_flows (token_hash, provider, user_id)
+    values ('sha256-flow-b-self', 'telegram', '22222222-2222-2222-2222-222222222222');
+    raise exception 'FAILED B: клиент вставил OAuth-flow (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED B: INSERT в OAuth-flows отклонён (permission denied)';
+  end;
 end $$;
 
--- C НЕ видит OAuth-данные B
+-- C (клиент) тоже не имеет прямого доступа к OAuth-таблицам (п. 7)
 set role authenticated;
 select set_config('request.jwt.claim.sub', '44444444-4444-4444-4444-444444444444', false);
 do $$
-declare n int;
 begin
-  select count(*) into n from public.palanart_auth_flows;
-  if n = 0 then raise notice 'PASSED C: чужие OAuth-flows скрыты';
-  else raise exception 'FAILED C: видит чужие OAuth-flows (n=%)', n; end if;
-  select count(*) into n from public.palanart_external_identities;
-  if n = 0 then raise notice 'PASSED C: чужие идентичности скрыты';
-  else raise exception 'FAILED C: видит чужие идентичности (n=%)', n; end if;
-end $$;
-
--- C НЕ может изменить идентичность B
-do $$
-declare n int;
-begin
-  update public.palanart_external_identities set user_id = '44444444-4444-4444-4444-444444444444'
-   where provider = 'telegram' and subject = 'tg-subject-b-123';
-  get diagnostics n = row_count;
-  if n = 0 then raise notice 'PASSED C: чужую идентичность не изменил (RLS)';
-  else raise exception 'FAILED C: изменил чужую идентичность (n=%)', n; end if;
+  begin
+    perform 1 from public.palanart_auth_flows;
+    raise exception 'FAILED C: клиент прочитал OAuth-flows (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED C: OAuth-flows закрыты от клиента (permission denied)';
+  end;
+  begin
+    perform 1 from public.palanart_external_identities;
+    raise exception 'FAILED C: клиент прочитал идентичности (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED C: идентичности закрыты от клиента (permission denied)';
+  end;
+  -- C НЕ может изменить идентичность B
+  begin
+    update public.palanart_external_identities set user_id = '44444444-4444-4444-4444-444444444444'
+     where provider = 'telegram' and subject = 'tg-subject-b-123';
+    raise exception 'FAILED C: изменил чужую идентичность (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED C: чужую идентичность не изменил (permission denied)';
+  end;
 end $$;
 
 -- ============================================================
@@ -570,16 +647,21 @@ begin
   else raise exception 'FAILED anon: публичный каталог n=% (ожидалось 2)', n; end if;
 end $$;
 
--- аноним НЕ видит OAuth-таблицы
+-- аноним НЕ имеет прямого доступа к OAuth-таблицам (п. 7): REVOKE -> permission denied
 do $$
-declare n int;
 begin
-  select count(*) into n from public.palanart_auth_flows;
-  if n = 0 then raise notice 'PASSED anon: OAuth-flows скрыты';
-  else raise exception 'FAILED anon: OAuth-flows видны (n=%)', n; end if;
-  select count(*) into n from public.palanart_external_identities;
-  if n = 0 then raise notice 'PASSED anon: идентичности скрыты';
-  else raise exception 'FAILED anon: идентичности видны (n=%)', n; end if;
+  begin
+    perform 1 from public.palanart_auth_flows;
+    raise exception 'FAILED anon: прочитал OAuth-flows (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED anon: OAuth-flows закрыты (permission denied)';
+  end;
+  begin
+    perform 1 from public.palanart_external_identities;
+    raise exception 'FAILED anon: прочитал идентичности (REVOKE не сработал)';
+  exception when insufficient_privilege then
+    raise notice 'PASSED anon: идентичности закрыты (permission denied)';
+  end;
 end $$;
 
 -- аноним НЕ видит заявки/жалобы/уведомления/сделки
@@ -606,6 +688,7 @@ end $$;
 -- первый админ уже создан в блоке МОДЕРАЦИИ выше (service_role).
 -- Повторный INSERT идемпотентен (on conflict do nothing).
 set role service_role;
+select set_config('request.jwt.claim.sub', '', false);
 insert into public.palanart_admins (user_id, email) values ('33333333-3333-3333-3333-333333333333', 'admin@palanart.test')
 on conflict (user_id) do nothing;
 -- теперь входим как этот админ
@@ -678,5 +761,10 @@ end $$;
 do $$
 begin
   raise notice '';
-  raise notice 'RLS TEST 2.1: ALL PASSED';
+  raise notice 'RLS TEST 2.2: ALL PASSED';
 end $$;
+
+-- Все проверки прошли — фиксируем транзакцию.
+-- (При любом FAILED выше psql остановился бы на ON_ERROR_STOP и
+-- транзакция была бы откинута — база осталась бы в исходном состоянии.)
+commit;

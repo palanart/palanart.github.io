@@ -27,23 +27,56 @@
 begin;
 
 -- ----------------------------------------------------------------------------
+-- 0.0. ЗАКРЫТАЯ СХЕМА ДЛЯ SNAPSHOT-ТАБЛИЦ (P4)
+--      PostgREST (публичный API) отдаёт только схемы из search_path (public),
+--      поэтому palanart_backup НЕ видна клиентам. Доступ: postgres и
+--      service_role (для Edge Functions при необходимости).
+-- ----------------------------------------------------------------------------
+create schema if not exists palanart_backup;
+revoke all on schema palanart_backup from public, anon, authenticated;
+grant usage on schema palanart_backup to postgres, service_role;
+
+-- Совместимость: если старые snapshot-таблицы остались в public
+-- (предыдущий незавершённый прогон), переносим их в palanart_backup.
+do $$
+declare
+  r text;
+begin
+  foreach r in array array[
+    '_mig21_profiles_backup','_mig21_auth_flows_backup',
+    '_mig21_ext_identities_backup','_mig21_policies_backup',
+    '_mig21_triggers_backup','_mig21_functions_backup',
+    '_mig21_constraints_backup'
+  ] loop
+    if exists (
+      select 1 from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public' and c.relname = r
+    ) then
+      execute format('alter table public.%I set schema palanart_backup', r);
+      raise notice 'moved % to palanart_backup', r;
+    end if;
+  end loop;
+end $$;
+
+-- ----------------------------------------------------------------------------
 -- 0. РЕЗЕРВНАЯ КОПИЯ (snapshot) перед миграцией
 -- ----------------------------------------------------------------------------
 -- Создаём таблицы-снапшоты с текущими данными и метаданными.
 -- Это основа плана отката (не обычный ROLLBACK после COMMIT).
 
 -- 0.1. Данные существующих таблиц
-create table if not exists public._mig21_profiles_backup as
+create table if not exists palanart_backup._mig21_profiles_backup as
 select * from public.palanart_profiles;
 
-create table if not exists public._mig21_auth_flows_backup as
+create table if not exists palanart_backup._mig21_auth_flows_backup as
 select * from public.palanart_auth_flows;
 
-create table if not exists public._mig21_ext_identities_backup as
+create table if not exists palanart_backup._mig21_ext_identities_backup as
 select * from public.palanart_external_identities;
 
 -- 0.2. Метаданные: политики RLS (для восстановления)
-create table if not exists public._mig21_policies_backup (
+create table if not exists palanart_backup._mig21_policies_backup (
   table_name text not null,
   policy_name text not null,
   cmd text not null,           -- SELECT/INSERT/UPDATE/DELETE
@@ -53,7 +86,7 @@ create table if not exists public._mig21_policies_backup (
   primary key (table_name, policy_name)
 );
 
-insert into public._mig21_policies_backup
+insert into palanart_backup._mig21_policies_backup
   (table_name, policy_name, cmd, roles, qual, with_check)
 select
   n.nspname || '.' || c.relname as table_name,
@@ -105,14 +138,14 @@ begin
 end $$;
 
 -- 0.3. Метаданные: триггеры (для восстановления)
-create table if not exists public._mig21_triggers_backup (
+create table if not exists palanart_backup._mig21_triggers_backup (
   table_name text not null,
   trigger_name text not null,
   definition text not null,
   primary key (table_name, trigger_name)
 );
 
-insert into public._mig21_triggers_backup (table_name, trigger_name, definition)
+insert into palanart_backup._mig21_triggers_backup (table_name, trigger_name, definition)
 select
   n.nspname || '.' || c.relname as table_name,
   t.tgname as trigger_name,
@@ -127,12 +160,12 @@ on conflict (table_name, trigger_name) do update set
   definition = excluded.definition;
 
 -- 0.4. Метаданные: функции (для восстановления)
-create table if not exists public._mig21_functions_backup (
+create table if not exists palanart_backup._mig21_functions_backup (
   function_name text not null primary key,
   definition text not null
 );
 
-insert into public._mig21_functions_backup (function_name, definition)
+insert into palanart_backup._mig21_functions_backup (function_name, definition)
 select
   n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as function_name,
   pg_get_functiondef(p.oid) as definition
@@ -144,7 +177,7 @@ on conflict (function_name) do update set
   definition = excluded.definition;
 
 -- 0.5. Метаданные: ограничения (для восстановления)
-create table if not exists public._mig21_constraints_backup (
+create table if not exists palanart_backup._mig21_constraints_backup (
   table_name text not null,
   constraint_name text not null,
   constraint_type text not null,
@@ -152,7 +185,7 @@ create table if not exists public._mig21_constraints_backup (
   primary key (table_name, constraint_name)
 );
 
-insert into public._mig21_constraints_backup (table_name, constraint_name, constraint_type, definition)
+insert into palanart_backup._mig21_constraints_backup (table_name, constraint_name, constraint_type, definition)
 select
   n.nspname || '.' || c.relname as table_name,
   con.conname as constraint_name,

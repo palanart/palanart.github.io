@@ -15,6 +15,13 @@
 
 create schema if not exists auth;
 
+-- Маркер тестовой базы: test-rls.sql отказывается работать в БД без него
+-- (защита от случайного запуска в боевой базе, п. 1).
+create table if not exists public.palanart_test_db (
+  marker text not null default 'palanart-local-test',
+  created_at timestamptz not null default now()
+);
+
 create table if not exists auth.users (
   id uuid primary key,
   email text unique,
@@ -22,6 +29,10 @@ create table if not exists auth.users (
   created_at timestamptz not null default now()
 );
 
+-- auth.uid(): точная копия боевой функции Supabase. Читает только sub-claim.
+-- PostgREST при запросе service_role НЕ ставит request.jwt.claim.sub
+-- (JWT service_role без sub) -> auth.uid() IS NULL. При запросе authenticated
+-- ставит sub = uuid пользователя. Тесты эмулируют это через set_config.
 create or replace function auth.uid()
 returns uuid
 language sql
