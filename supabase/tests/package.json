@@ -2,6 +2,6 @@
   "name": "palanart-migration-tests",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node migration.test.mjs" },
+  "scripts": { "test": "node migration.test.mjs && node account-roles.test.mjs" },
   "devDependencies": { "@electric-sql/pglite": "0.3.15" }
 }

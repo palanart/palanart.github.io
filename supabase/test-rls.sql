@@ -76,6 +76,12 @@ insert into auth.users (id, email) values
   ('33333333-3333-3333-3333-333333333333', 'admin@palanart.test'),
   ('77777777-7777-7777-7777-777777777777', 'new-f@palanart.test');
 
+-- Trusted fixture enrollment; never run this file against production.
+insert into palanart_roles_private.account_roles(user_id,role)
+select id, case when email like 'artist-%@palanart.test' or email='new-f@palanart.test'
+                then 'artist' else 'client' end
+from auth.users where email like '%@palanart.test';
+
 -- ============================================================
 -- ИСПОЛНИТЕЛЬ B — публикует карточку (id = auth uid, user_id = id)
 -- ============================================================

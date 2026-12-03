@@ -145,5 +145,18 @@ begin
     raise notice 'ПРОВЕРКА | - | is_admin() отсутствует (создаётся миграцией)';
   end if;
 
+  -- Candidate role module: counts only, never email/token/password material.
+  if to_regclass('palanart_roles_private.account_roles') is not null then
+    execute 'select count(*) from palanart_roles_private.account_roles' into v_ok;
+    raise notice 'ПРОВЕРКА | - | Серверных назначений роли: %',v_ok;
+    execute 'select count(*) from auth.users u left join palanart_roles_private.account_roles r on r.user_id=u.id where r.user_id is null' into v_ok;
+    raise notice 'ПРОВЕРКА | - | Аккаунтов без завершённого выбора роли: %',v_ok;
+    execute 'select count(*) from palanart_roles_private.account_roles r join public.palanart_profiles p on p.id=r.user_id where p.role is distinct from r.role' into v_ok;
+    raise notice 'ПРОВЕРКА | % | Несовпадений публичной/серверной роли: %',case when v_ok=0 then 'ОК' else 'ПРОВАЛ' end,v_ok;
+    raise notice 'ПРОВЕРКА | - | RPC роли доступен authenticated: %',
+      has_function_privilege('authenticated','public.palanart_enroll_account(text)','EXECUTE');
+  else
+    raise notice 'ПРОВЕРКА | - | Серверный модуль ролей не установлен';
+  end if;
   raise notice 'ВСЕ ПРОВЕРКИ ВЫПОЛНЕНЫ (read-only, данные не менялись)';
 end $$;

@@ -16,6 +16,9 @@ do $$ begin
   end if;
 end $$;
 lock table auth.users in share row exclusive mode;
+-- Enrollment writes its private record before the public profile: keep that
+-- same lock order, rather than holding profiles while waiting for enrollment.
+lock table palanart_roles_private.account_roles in share row exclusive mode;
 lock table public.palanart_profiles, public.palanart_auth_flows,
   public.palanart_external_identities in share row exclusive mode;
 
@@ -108,7 +111,7 @@ do $$ declare r record; begin
     where n.nspname='public' and p.proname in (
       'is_admin','has_lead_to_profile','is_profile_owner','current_user_id',
       'touch_updated_at','guard_profile_privileged','guard_lead_status',
-      'handle_new_customer','track_ad_event')
+      'handle_new_customer','track_ad_event','palanart_account_role','palanart_enroll_account')
       and not exists(select 1 from palanart_backup._mig21_functions_backup b
                      where b.function_name=format('%I.%I(%s)',n.nspname,p.proname,oidvectortypes(p.proargtypes)))
   loop execute format('revoke execute on function %s from public, anon, authenticated',r.function_name); end loop;
@@ -120,6 +123,13 @@ do $$ declare r record; begin
       case when r.is_grantable then ' with grant option' else '' end);
   end loop;
 end $$;
+
+-- Preserve the new role records but close both their private implementations
+-- and the invoker RPC wrappers (revoked above). Existing private Auth sync is
+-- in another schema and is deliberately untouched.
+revoke all on schema palanart_roles_private from public, anon, authenticated;
+revoke all on all tables in schema palanart_roles_private from public, anon, authenticated;
+revoke all on all functions in schema palanart_roles_private from public, anon, authenticated;
 
 update palanart_backup._mig22_checkpoint set rolled_back_at=now() where id=1;
 select 'Compatibility rollback: current rows preserved; new tables/columns and backups retained' as result;

@@ -46,11 +46,23 @@ await assert.rejects(()=>failed.exec(partial));
 await failed.exec('rollback;');
 assert.deepEqual((await counts(failed)).rows,before.rows);
 ok('failure after new policy creation also restores the original schema',await scalar(failed,"select not exists(select 1 from information_schema.columns where table_schema='public' and table_name='palanart_profiles' and column_name='user_id')"));
+const afterRoles=migration.slice(0,migration.indexOf('-- END ACCOUNT ROLES'))+'\nselect 1/0;\ncommit;';
+await assert.rejects(()=>failed.exec(afterRoles));
+await failed.exec('rollback;');
+assert.deepEqual((await counts(failed)).rows,before.rows);
+ok('failure after role enrollment installation restores all old policies and leaves no private role schema',await scalar(failed,"select to_regnamespace('palanart_roles_private') is null"));
 await failed.exec('create schema palanart_backup; create table palanart_backup._mig21_profiles_backup(untouched text);');
 await assert.rejects(()=>failed.exec(migration));
 await failed.exec('rollback;');
 ok('older snapshots are never reused or overwritten',await scalar(failed,"select to_regclass('palanart_backup._mig21_profiles_backup') is not null"));
 await failed.close();
+
+const staleRoles=await fresh();
+await staleRoles.exec("create schema palanart_roles_private; create table palanart_roles_private.account_roles(untouched text); insert into palanart_roles_private.account_roles values('preserve');");
+await assert.rejects(()=>staleRoles.exec(migration),e=>/role baseline already exists/.test(e.message));
+await staleRoles.exec('rollback;');
+ok('stale private role authority is never silently reused',await scalar(staleRoles,"select untouched='preserve' from palanart_roles_private.account_roles"));
+await staleRoles.close();
 
 const db = await fresh();
 console.log('ENGINE', await scalar(db,'select version()'));
