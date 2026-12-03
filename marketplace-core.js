@@ -2269,10 +2269,15 @@
     row.updated_at = ts;
     row.created_at = item.createdAt || ts;
     if (collection === "profiles") {
-      row.user_id = profileAuthUid(item, db);
+      // Схема 2.1: PK (id) = FK (id) REFERENCES auth.users(id).
+      // id строки = auth uid владельца карточки; role = роль аккаунта
+      // (client/artist/admin), а не категория (категория — в row.category).
+      const ownerUid = profileAuthUid(item, db);
+      row.id = ownerUid;
+      row.user_id = ownerUid;
       row.name = item.name || "";
       row.full_name = item.name || "";
-      row.role = item.role || (Array.isArray(item.categories) && item.categories[0]) || "";
+      row.role = "artist";
       row.slug = item.slug || "";
       row.category = Array.isArray(item.categories) ? item.categories.join(",") : (item.category || "");
       row.city = item.city || "";
@@ -2382,6 +2387,15 @@
     item.id = row.local_id || (item && item.id) || row.id;
     // БД хранит статус доски 'published'; локально это 'approved'.
     if (collection === "boardPosts" && item.status === "published") item.status = "approved";
+    // Профили: в БД role = роль аккаунта (client/artist/admin),
+    // локально role = категория. Восстанавливаем категорию из category.
+    if (collection === "profiles") {
+      if (Array.isArray(item.categories) && item.categories.length) {
+        item.role = item.categories[0];
+      } else if (row.role && row.role !== "artist") {
+        item.role = row.role;
+      }
+    }
     return item;
   }
 
@@ -2397,6 +2411,8 @@
       ["expiresAt","expires_at"]
     ];
     map.forEach(function (pair) { if (row[pair[1]] != null) item[pair[0]] = row[pair[1]]; });
+    // Публичное представление хранит фото в photo_url; локально это photo.
+    if (row.photo_url != null && item.photo == null) item.photo = row.photo_url;
     // Боевая таблица хранит имя в full_name; локально это name.
     if (row.full_name != null) { item.fullName = row.full_name; if (item.name == null) item.name = row.full_name; }
     if (row.role != null) item.role = row.role;
@@ -2431,7 +2447,12 @@
     const db = getDb();
     const rows = Array.isArray(db[collectionKey]) ? db[collectionKey] : [];
     if (!rows.length) return;
-    const payload = rows.map(function (item) { return toRow(collectionKey, item, db); });
+    let payload = rows.map(function (item) { return toRow(collectionKey, item, db); });
+    // Профили: id строки = auth uid владельца; без uid запись нарушит FK.
+    if (collectionKey === "profiles") {
+      payload = payload.filter(function (r) { return r && r.id; });
+    }
+    if (!payload.length) return;
     const result = await cloudFetch(table + "?on_conflict=local_id&select=id,local_id", {
       method: "POST",
       body: JSON.stringify(payload)
@@ -2466,9 +2487,13 @@
   }
 
   // ---- Pull (облако -> кеш) ----
+  // Схема 2.1: каталог (profiles) тянем из публичного представления —
+  // только опубликованные карточки, без phone/email. Прямая таблица
+  // доступна владельцу/админу (свои данные), анониму — только view.
+  var CLOUD_PULL_TABLES = { profiles: "palanart_profiles_public" };
   async function pullCollectionFromCloud(collectionKey) {
     if (!CLOUD_STATE.enabled) return null;
-    const table = CLOUD_TABLES[collectionKey];
+    const table = CLOUD_PULL_TABLES[collectionKey] || CLOUD_TABLES[collectionKey];
     if (!table) return null;
     const result = await cloudFetch(table + "?select=*&limit=1000");
     if (!result.ok) return null;
@@ -2548,9 +2573,13 @@
   async function uploadMediaToStorage(file, kind) {
     const cfg = cloudConfig();
     if (!cfg.url || !cfg.key) return null;
+    // ЕДИНЫЙ путь (п. 5): uploads/{uuid_owner}/{kind}/<ts>-<rand>.<ext>
+    // RLS Storage разрешает запись только в каталог uploads/<auth.uid()>/...
+    const uid = currentAuthUid();
+    if (!uid) return null; // без сессии — fallback на base64
     const ext = (file.name && file.name.split(".").pop()) || "bin";
     const safeExt = String(ext).replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "bin";
-    const objectPath = "uploads/" + (kind || "media") + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "." + safeExt;
+    const objectPath = "uploads/" + uid + "/" + (kind || "media") + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "." + safeExt;
     try {
       const response = await fetch(cfg.url + "/storage/v1/object/" + MEDIA_BUCKET + "/" + objectPath, {
         method: "POST",

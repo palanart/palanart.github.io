@@ -1,16 +1,43 @@
 -- ============================================================================
--- PALANART — исправленная схема Supabase (версия 2.0, 2026-12-02)
+-- PALANART — схема Supabase, версия 2.1 (2026-12-02)
 -- ============================================================================
--- ЦЕЛЬ: исправить замечания независимой проверки:
---   1. Публичное чтение только опубликованных карточек; телефоны/почта/заявки/
---      жалобы/сделки/уведомления — не публичные.
---   2. Пользователь меняет только СВОИ строки (user_id = auth.uid()).
---   3. Права администратора проверяются на сервере (функция is_admin() + RLS),
---      а не в JavaScript.
---   4. Все данные привязаны к auth.users (реальные идентификаторы Supabase Auth).
---   5. Существующие таблицы palanart_profiles, palanart_auth_flows,
---      palanart_external_identities СОХРАНЯЮТСЯ (CREATE IF NOT EXISTS +
---      ADD COLUMN IF NOT EXISTS; без DROP, без потери данных).
+-- Построена по РЕАЛЬНОЙ структуре боевой базы (проверено через REST API):
+--   * palanart_profiles: PRIMARY KEY (id), FOREIGN KEY (id) REFERENCES auth.users(id);
+--     существующие колонки: id, full_name, role, city, phone, email, created_at, updated_at;
+--     допустимые роли: client, artist, admin.
+--   * palanart_auth_flows: PRIMARY KEY (token_hash);
+--     существующие колонки: token_hash, provider, created_at.
+--   * palanart_external_identities: PRIMARY KEY (provider, subject);
+--     существующие колонки: provider, subject, user_id, created_at.
+--
+-- ПРИНЦИПЫ:
+--   * НЕ заменяем существующие первичные ключи, НЕ удаляем OAuth-колонки,
+--     НЕ пересоздаём базу. Все изменения не-деструктивны:
+--     CREATE TABLE IF NOT EXISTS + ADD COLUMN IF NOT EXISTS +
+--     DROP POLICY IF EXISTS / CREATE POLICY (замена старых политик).
+--   * Привязка профилей к auth.users — через СУЩЕСТВУЮЩИЙ id (p.id = u.id),
+--     а не через email (email может меняться/дублироваться).
+--   * Подтверждение электронной почты НЕ отключаем (настройка Supabase
+--     Authentication, не относится к схеме).
+--
+-- ИСПРАВЛЕНИЯ ОТНОСИТЕЛЬНО 2.0 (по независимой проверке):
+--   1. profiles_select: авторизованный читает только СВОИ карточки, карточки
+--      со СВОИМИ заявками и (админ) все. Каталог читается через представление
+--      palanart_profiles_public (без phone/email/user_id/data/status).
+--   2. guard_profile_privileged: на INSERT и UPDATE защищает is_vip/featured/
+--      vip_until, rating/reviews_count, status (самопубликация) и role
+--      (самоадминистрирование).
+--   3. Запрет самостоятельной публикации без модерации (published → pending).
+--   4. rating/reviews_count защищены от владельца карточки.
+--   5. Storage: единый путь uploads/{uuid_owner}/... для insert/update/delete.
+--   6. Старые RLS-политики заменяются (DROP POLICY IF EXISTS + CREATE POLICY).
+--   7. Привязка существующих профилей к auth.users — по id (идемпотентная
+--      миграция в блоке 2.1).
+--   8. OAuth-таблицы (auth_flows, external_identities): прямой клиентский
+--      доступ закрыт (CRUD только service_role / Edge Functions);
+--      SECURITY DEFINER функции имеют зафиксированный search_path.
+--   9. Секреты (botToken, SMTP, OAuth client secrets) НЕ в публичном коде
+--      (auth-config.js — только publishable-ключ; секреты — в Supabase Secrets).
 --
 -- ПРИМЕНЕНИЕ: Supabase Dashboard → SQL Editor → выполнить весь скрипт.
 -- Скрипт идемпотентен: повторное выполнение безопасно.
@@ -21,19 +48,17 @@
 --      insert into public.palanart_admins (user_id, email, name)
 --      values ('<ADMIN_USER_UUID>', 'admin@palanart.ru', 'Владелец')
 --      on conflict (user_id) do update set email = excluded.email, name = excluded.name;
---   b) Проверить тестами из supabase/tests-rql.md (два пользователя + админ).
+--   b) Проверить тестами: supabase/test-rls.sql (локально) или
+--      supabase/tests-rql.md (в боевой базе).
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
 -- 0. Базовые функции
 -- ----------------------------------------------------------------------------
 
--- Серверная проверка прав администратора (п. 3).
--- SECURITY DEFINER: читает таблицу админов от имени owner, чтобы сам запрос
--- не блокировался RLS. Обычный пользователь не может стать админом, пока
--- владелец не добавит его user_id в palanart_admins.
--- plpgsql: тело проверяется при первом вызове, поэтому функция может
--- ссылаться на таблицу palanart_admins, созданную ниже (порядок не важен).
+-- Серверная проверка прав администратора. SECURITY DEFINER: читает таблицу
+-- админов от имени owner, чтобы запрос не блокировался RLS. Обычный пользователь
+-- не может стать админом, пока владелец не добавит его user_id в palanart_admins.
 create or replace function public.is_admin()
 returns boolean
 language plpgsql
@@ -49,13 +74,13 @@ begin
 end;
 $$;
 
--- Вспомогательные функции для RLS (security definer): обходят RLS внутренних
--- таблиц, разрывая возможную рекурсию политик profiles <-> leads (п. 7).
--- ВАЖНО (найдено при интеграционном тестировании на PostgreSQL 17):
--- имя параметра НЕ должно совпадать с именем колонки таблицы из запроса
--- внутри тела функции — голая ссылка становится неоднозначной
--- ("column reference \"profile_id\" is ambiguous") и ломает RLS-фильтры,
--- которые вызывают функцию. Поэтому параметры названы p_profile_id.
+-- Есть ли у текущего пользователя заявку на данную карточку (нужно, чтобы
+-- заказчик видел контакты исполнителя, которому он писал).
+-- Заказчик видит контакты исполнителя (телефон/почта) ТОЛЬКО когда заявка
+-- уже «живая»: исполнитель ответил/прислал цитату/принял/бронь подтверждена.
+-- Свежая заявка со статусом 'new' (только что подана) контакты НЕ раскрывает
+-- (п. 6: не раскрывать телефон и почту исполнителя автоматически после
+-- подачи заявки). Мёртвые статусы (declined/cancelled) тоже не раскрывают.
 create or replace function public.has_lead_to_profile(p_profile_id uuid)
 returns boolean
 language plpgsql
@@ -68,10 +93,12 @@ begin
     select 1 from public.palanart_leads l
     where l.profile_id = p_profile_id
       and l.customer_user_id = auth.uid()
+      and l.status in ('booked','completed','done')
   );
 end;
 $$;
 
+-- Является ли текущий пользователь владельцем карточки.
 create or replace function public.is_profile_owner(p_profile_id uuid)
 returns boolean
 language plpgsql
@@ -110,26 +137,60 @@ begin
 end;
 $$;
 
--- П. 13: VIP/приоритет — привилегия администратора. Обычный пользователь,
--- редактируя СВОЮ карточку, не может сам себе выдать is_vip/featured/vip_until.
+-- ============================================================
+-- ЕДИНЫЙ ГВАРД привилегированных полей карточки (п. 2,3,4).
+-- Работает на INSERT и UPDATE. Обычный пользователь (не админ) не может:
+--   * выдать себе is_vip / featured / vip_until (INSERT: false, UPDATE: как было);
+--   * изменить rating / reviews_count (INSERT: 0, UPDATE: как было);
+--   * самостоятельно опубликоваться (INSERT: pending, UPDATE: published→pending);
+--   * назначить себе роль admin (INSERT: artist, UPDATE: admin→artist).
 -- Админ (is_admin()) и service_role меняют эти поля свободно.
-create or replace function public.guard_vip_fields()
+-- ============================================================
+create or replace function public.guard_profile_privileged()
 returns trigger
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if not public.is_admin() then
-    new.is_vip    := old.is_vip;
-    new.featured  := old.featured;
-    new.vip_until := old.vip_until;
+  -- Гард действует только для обычных пользователей (есть sub в JWT).
+  -- service_role (Edge Functions, auth.uid() IS NULL) и админ проходят свободно.
+  if auth.uid() is not null and not public.is_admin() then
+    if tg_op = 'INSERT' then
+      new.is_vip        := false;
+      new.featured      := false;
+      new.vip_until     := null;
+      new.rating        := 0;
+      new.reviews_count := 0;
+      -- Запрет самостоятельной публикации без модерации (п. 3).
+      if new.status = 'published' then
+        new.status := 'pending';
+      end if;
+      -- Запрет самостоятельного назначения роли admin (п. 3).
+      if new.role = 'admin' then
+        new.role := 'artist';
+      end if;
+    else -- UPDATE
+      new.is_vip        := old.is_vip;
+      new.featured      := old.featured;
+      new.vip_until     := old.vip_until;
+      new.rating        := old.rating;
+      new.reviews_count := old.reviews_count;
+      -- Самопубликация: published → pending (п. 3).
+      if new.status = 'published' and old.status <> 'published' then
+        new.status := 'pending';
+      end if;
+      -- Самоадминистрирование: admin → artist (п. 3).
+      if new.role = 'admin' and old.role <> 'admin' then
+        new.role := old.role;
+      end if;
+    end if;
   end if;
   return new;
 end;
 $$;
-revoke execute on function public.guard_vip_fields() from public;
-grant execute on function public.guard_vip_fields() to authenticated, service_role;
+revoke execute on function public.guard_profile_privileged() from public;
+grant execute on function public.guard_profile_privileged() to authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 1. Таблица администраторов (создать первой — от неё зависит is_admin())
@@ -145,14 +206,11 @@ create table if not exists public.palanart_admins (
 
 alter table public.palanart_admins enable row level security;
 
+-- Таблица админов: управление только service_role (bootstrap). Первый админ
+-- создаётся серверным кодом (Edge Function / SQL Editor) до появления первого
+-- администратора. Прямой read — только админ/service_role; обычный пользователь
+-- проверяет свой статус функцией is_admin() (SECURITY DEFINER), а не SELECT.
 drop policy if exists "admins_admin_only_select" on public.palanart_admins;
--- Таблица админов: управление только администратором или service_role (bootstrap).
--- service_role включён явно: первый админ создаётся серверным кодом (Edge Function /
--- SQL Editor) до появления первого администратора. Обычный пользователь сам себе
--- права выдать не может (is_admin() = false при пустой таблице).
-drop policy if exists "admins_admin_only_select" on public.palanart_admins;
--- Прямой read таблицы — только админ/service_role. Обычный пользователь проверяет
--- свой статус функцией is_admin() (SECURITY DEFINER), а не SELECT из таблицы.
 create policy "admins_admin_only_select" on public.palanart_admins
   for select to authenticated, service_role using (public.is_admin());
 drop policy if exists "admins_admin_only_insert" on public.palanart_admins;
@@ -166,82 +224,61 @@ create policy "admins_admin_only_delete" on public.palanart_admins
   for delete to service_role using (true);
 
 -- ----------------------------------------------------------------------------
--- 2. СОХРАНЯЕМЫЕ существующие таблицы (п. 6)
---    CREATE IF NOT EXISTS — если таблица уже существует, структура не меняется.
---    ADD COLUMN IF NOT EXISTS — доводим до нужных приложению колонок,
---    не трогая существующие данные.
+-- 2. СОХРАНЯЕМЫЕ существующие таблицы (не-деструктивно)
+--    CREATE TABLE IF NOT EXISTS — если таблица уже существует, структура не
+--    меняется (реальные PK/FK боевой базы сохранены). ADD COLUMN IF NOT EXISTS
+--    доводит до нужных приложению колонок, не трогая существующие данные.
 -- ----------------------------------------------------------------------------
 
 -- 2.1 Карточки исполнителей.
--- Боевая таблица уже содержит: id, email, full_name, phone, role, city,
--- created_at, updated_at. Эти колонки канонические; остальные доводим
--- ADD COLUMN IF NOT EXISTS (не деструктивно, данные сохраняются).
+-- РЕАЛЬНАЯ боевая структура: PK (id), FK (id) REFERENCES auth.users(id);
+-- колонки id, full_name, role, city, phone, email, created_at, updated_at.
 create table if not exists public.palanart_profiles (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid references auth.users (id) on delete set null,
-  name text not null,
+  id uuid primary key references auth.users (id) on delete cascade,
   full_name text,
-  role text,
-  slug text,
-  category text,
+  role text check (role is null or role in ('client','artist','admin')),
   city text,
-  price_min integer,
-  price_max integer,
-  description text,
   phone text,
   email text,
-  photo_url text,
-  portfolio jsonb not null default '[]'::jsonb,
-  videos jsonb not null default '[]'::jsonb,
-  skills text[] not null default '{}',
-  languages text[] not null default '{}',
-  status text not null default 'pending' check (status in ('pending','published','hidden','blocked')),
-  is_vip boolean not null default false,
-  vip_until timestamptz,
-  featured boolean not null default false,
-  rating numeric(3,2) not null default 0,
-  reviews_count integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
-alter table public.palanart_profiles add column if not exists user_id uuid references auth.users (id) on delete set null;
+-- Привязка к auth.users: user_id = id (существующий первичный ключ), а не email.
+-- user_id — служебная колонка для единообразия RLS (user_id = auth.uid()).
+alter table public.palanart_profiles add column if not exists user_id uuid references auth.users (id) on delete cascade;
 
--- Одна карточка исполнителя на аккаунт Supabase Auth (п. 4).
-do $$
-begin
-  if not exists (
-    select 1 from pg_constraint c
-    join pg_class t on c.conrelid = t.oid
-    where t.relname = 'palanart_profiles' and c.contype = 'u'
-  ) then
-    alter table public.palanart_profiles add constraint palanart_profiles_user_id_key unique (user_id);
-  end if;
-end;
-$$;
+-- ИДЕМПОТЕНТНАЯ миграция привязки (п. 7): заполняем user_id = id для строк,
+-- где id совпадает с существующим auth.users.id. Через id, не через email.
+update public.palanart_profiles as p
+set user_id = p.id
+where p.user_id is null
+  and exists (select 1 from auth.users as u where u.id = p.id);
+
+-- Доводим до нужных приложению колонок (не-деструктивно).
 alter table public.palanart_profiles add column if not exists name text;
-alter table public.palanart_profiles add column if not exists full_name text;
-alter table public.palanart_profiles add column if not exists role text;
 alter table public.palanart_profiles add column if not exists slug text;
 alter table public.palanart_profiles add column if not exists category text;
-alter table public.palanart_profiles add column if not exists city text;
 alter table public.palanart_profiles add column if not exists price_min integer;
 alter table public.palanart_profiles add column if not exists price_max integer;
 alter table public.palanart_profiles add column if not exists description text;
-alter table public.palanart_profiles add column if not exists phone text;
-alter table public.palanart_profiles add column if not exists email text;
 alter table public.palanart_profiles add column if not exists photo_url text;
 alter table public.palanart_profiles add column if not exists portfolio jsonb not null default '[]'::jsonb;
 alter table public.palanart_profiles add column if not exists videos jsonb not null default '[]'::jsonb;
 alter table public.palanart_profiles add column if not exists skills text[] not null default '{}';
 alter table public.palanart_profiles add column if not exists languages text[] not null default '{}';
-alter table public.palanart_profiles add column if not exists status text not null default 'pending';
+alter table public.palanart_profiles add column if not exists status text not null default 'pending' check (status in ('pending','published','hidden','blocked'));
 alter table public.palanart_profiles add column if not exists is_vip boolean not null default false;
 alter table public.palanart_profiles add column if not exists vip_until timestamptz;
 alter table public.palanart_profiles add column if not exists featured boolean not null default false;
 alter table public.palanart_profiles add column if not exists rating numeric(3,2) not null default 0;
 alter table public.palanart_profiles add column if not exists reviews_count integer not null default 0;
-alter table public.palanart_profiles add column if not exists updated_at timestamptz not null default now();
+
+-- Роль: фиксируем допустимые значения (client/artist/admin + null).
+-- Заменяем предыдущий одноимённый constraint, если он был.
+alter table public.palanart_profiles drop constraint if exists chk_palanart_profiles_role;
+alter table public.palanart_profiles add constraint chk_palanart_profiles_role
+  check (role is null or role in ('client','artist','admin'));
 
 create index if not exists idx_palanart_profiles_city on public.palanart_profiles (city);
 create index if not exists idx_palanart_profiles_category on public.palanart_profiles (category);
@@ -253,183 +290,132 @@ create trigger trg_palanart_profiles_touch
   before update on public.palanart_profiles
   for each row execute function public.touch_updated_at();
 
-drop trigger if exists trg_palanart_profiles_vip_guard on public.palanart_profiles;
-create trigger trg_palanart_profiles_vip_guard
-  before update on public.palanart_profiles
-  for each row execute function public.guard_vip_fields();
+-- ГВАРД привилегированных полей на INSERT и UPDATE (п. 2,3,4).
+drop trigger if exists trg_palanart_profiles_priv_guard on public.palanart_profiles;
+create trigger trg_palanart_profiles_priv_guard
+  before insert or update on public.palanart_profiles
+  for each row execute function public.guard_profile_privileged();
 
 alter table public.palanart_profiles enable row level security;
 
-create table if not exists public.palanart_leads (
-  id uuid primary key default gen_random_uuid(),
-  customer_user_id uuid not null references auth.users (id) on delete cascade,
-  profile_id uuid not null references public.palanart_profiles (id) on delete cascade,
-  event_date date,
-  city text,
-  budget_min integer,
-  budget_max integer,
-  event_type text,
-  description text,
-  contact_name text,
-  contact_phone text,
-  contact_email text,
-  -- Статусы соответствуют приложению (marketplace-core.js): new → in_progress →
-  -- quoted/replied → accepted → booked → done; отмена — cancelled; contacted/declined
-  -- оставлены для совместимости.
-  status text not null default 'new'
-    check (status in ('new','contacted','in_progress','quoted','replied','accepted','declined','booked','completed','done','cancelled')),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create index if not exists idx_palanart_leads_customer on public.palanart_leads (customer_user_id);
-create index if not exists idx_palanart_leads_profile on public.palanart_leads (profile_id);
-create index if not exists idx_palanart_leads_status on public.palanart_leads (status);
-
-drop trigger if exists trg_palanart_leads_touch on public.palanart_leads;
-create trigger trg_palanart_leads_touch
-  before update on public.palanart_leads
-  for each row execute function public.touch_updated_at();
-
--- Чтение:
---  * аноним — только через публичное представление (ниже), телефон/почта скрыты;
---  * авторизованный — свои карточки, опубликованные, либо карточки, по которым
---    он подавал заявку (тогда видит контакты для связи);
---  * администратор — всё.
+-- Чтение таблицы напрямую (с контактами) — только:
+--   * админ — всё;
+--   * владелец — свои карточки (user_id = auth.uid());
+--   * заказчик — карточки исполнителей, по которым он уже ПОДТВЕРДИЛ БРОНЬ
+--     (статус заявки booked/completed/done). Тогда он видит телефон/почту для
+--     связи с исполнителем (как в кабинете: if lead.status === "booked").
+-- П. 6: контакты НЕ раскрываются автоматически после подачи заявки (new) и
+-- не раскрываются на этапе цитаты/переговоров (quoted/replied/accepted).
+-- До подтверждения брони заказчик видит карточку через публичное представление
+-- (без phone/email); связь идёт через платформу (заявка → уведомление → ответ).
+-- Остальные пользователи читают каталог через palanart_profiles_public (ниже),
+-- где нет phone/email/user_id/data. Это закрывает утечку контактов чужих
+-- опубликованных/скрытых профилей (п. 1).
 drop policy if exists "profiles_select" on public.palanart_profiles;
 create policy "profiles_select" on public.palanart_profiles
   for select to authenticated
   using (
     public.is_admin()
     or user_id = auth.uid()
-    or status in ('published','hidden')
     or public.has_lead_to_profile(public.palanart_profiles.id)
   );
 
+-- Создаёт только владелец, только от своего имени (user_id = auth.uid()).
 drop policy if exists "profiles_insert" on public.palanart_profiles;
 create policy "profiles_insert" on public.palanart_profiles
   for insert to authenticated
   with check (user_id = auth.uid());
 
+-- Меняет: владелец (свою) или админ (любую).
 drop policy if exists "profiles_update" on public.palanart_profiles;
 create policy "profiles_update" on public.palanart_profiles
   for update to authenticated
   using (public.is_admin() or user_id = auth.uid())
   with check (public.is_admin() or user_id = auth.uid());
 
+-- Удаляет: владелец (свою) или админ (любую).
 drop policy if exists "profiles_delete" on public.palanart_profiles;
 create policy "profiles_delete" on public.palanart_profiles
   for delete to authenticated
   using (public.is_admin() or user_id = auth.uid());
 
--- Публичное представление каталога: только опубликованные карточки,
--- телефон и почта НЕ видны (п. 1).
--- SECURITY DEFINER: аноним читает опубликованные карточки через это
--- представление (фильтр status='published' в самом view), а phone/email/
--- user_id в нём отсутствуют. Прямое чтение palanart_profiles анонимом
--- запрещено RLS (T10).
-create or replace view public.palanart_profiles_public
-with (security_invoker = off)
-as
-select
-  id,
-  coalesce(full_name, name) as name,
-  coalesce(name, full_name) as full_name,
-  role,
-  slug, category, city, price_min, price_max, description,
-  photo_url, portfolio, videos, skills, languages,
-  is_vip, vip_until, featured, rating, reviews_count, created_at
-from public.palanart_profiles
-where status = 'published';
 
-grant select on public.palanart_profiles_public to anon, authenticated;
-
--- 2.2 Потоки OAuth (сохраняем).
+-- 2.2 Потоки OAuth (сохраняем). РЕАЛЬНАЯ боевая структура:
+-- PK (token_hash), колонки token_hash, provider, created_at.
 create table if not exists public.palanart_auth_flows (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid references auth.users (id) on delete cascade,
+  token_hash text primary key,
   provider text not null,
-  state text,
-  redirect_url text,
-  status text not null default 'pending' check (status in ('pending','completed','failed','expired')),
-  error text,
-  created_at timestamptz not null default now(),
-  completed_at timestamptz
+  created_at timestamptz not null default now()
 );
 
+-- Доводим до нужных приложению колонок (не-деструктивно).
 alter table public.palanart_auth_flows add column if not exists user_id uuid references auth.users (id) on delete cascade;
-alter table public.palanart_auth_flows add column if not exists provider text;
 alter table public.palanart_auth_flows add column if not exists state text;
 alter table public.palanart_auth_flows add column if not exists redirect_url text;
-alter table public.palanart_auth_flows add column if not exists status text not null default 'pending';
+alter table public.palanart_auth_flows add column if not exists status text not null default 'pending' check (status in ('pending','completed','failed','expired'));
 alter table public.palanart_auth_flows add column if not exists error text;
 alter table public.palanart_auth_flows add column if not exists completed_at timestamptz;
 
 create index if not exists idx_palanart_auth_flows_user on public.palanart_auth_flows (user_id);
-create index if not exists idx_palanart_auth_flows_state on public.palanart_auth_flows (state);
+create index if not exists idx_palanart_auth_flows_provider on public.palanart_auth_flows (provider);
 
 alter table public.palanart_auth_flows enable row level security;
 
--- Потоки видит только их владелец и админ (не публичные).
+-- Чувствительная OAuth-таблица: прямой клиентский доступ ЗАКРЫТ (п. 7).
+-- CRUD только service_role (Edge Functions: генерация state, обмен кода на
+-- токен, запись результата). Клиент (anon/authenticated) таблицу не видит
+-- и не пишет — token_hash/state/status недоступны через REST API.
 drop policy if exists "auth_flows_select" on public.palanart_auth_flows;
 create policy "auth_flows_select" on public.palanart_auth_flows
-  for select to authenticated
-  using (public.is_admin() or user_id = auth.uid());
+  for select to service_role using (true);
 drop policy if exists "auth_flows_insert" on public.palanart_auth_flows;
 create policy "auth_flows_insert" on public.palanart_auth_flows
-  for insert to authenticated
-  with check (user_id = auth.uid());
+  for insert to service_role with check (true);
 drop policy if exists "auth_flows_update" on public.palanart_auth_flows;
 create policy "auth_flows_update" on public.palanart_auth_flows
-  for update to authenticated
-  using (public.is_admin() or user_id = auth.uid())
-  with check (public.is_admin() or user_id = auth.uid());
+  for update to service_role using (true) with check (true);
 drop policy if exists "auth_flows_delete" on public.palanart_auth_flows;
 create policy "auth_flows_delete" on public.palanart_auth_flows
-  for delete to authenticated
-  using (public.is_admin() or user_id = auth.uid());
+  for delete to service_role using (true);
 
--- 2.3 Внешние идентичности (сохраняем).
+-- 2.3 Внешние идентичности (сохраняем). РЕАЛЬНАЯ боевая структура:
+-- PK (provider, subject), колонки provider, subject, user_id, created_at.
 create table if not exists public.palanart_external_identities (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users (id) on delete cascade,
   provider text not null,
-  provider_user_id text not null,
-  provider_email text,
+  subject text not null,
+  user_id uuid references auth.users (id) on delete cascade,
   created_at timestamptz not null default now(),
-  unique (provider, provider_user_id)
+  primary key (provider, subject)
 );
 
-alter table public.palanart_external_identities add column if not exists user_id uuid references auth.users (id) on delete cascade;
-alter table public.palanart_external_identities add column if not exists provider text;
-alter table public.palanart_external_identities add column if not exists provider_user_id text;
+-- Доводим до нужных приложению колонок (не-деструктивно).
 alter table public.palanart_external_identities add column if not exists provider_email text;
 
 create index if not exists idx_palanart_external_identities_user on public.palanart_external_identities (user_id);
 
 alter table public.palanart_external_identities enable row level security;
 
--- Идентичности — только владелец и админ (п. 1: не публичные).
+-- Чувствительная OAuth-таблица: прямой клиентский доступ закрыт (п. 8).
+-- Видит/пишет только владелец (user_id = auth.uid()) и админ. subject
+-- (внешний ID провайдера) не виден другим пользователям.
+-- Чувствительная OAuth-таблица: прямой клиентский доступ ЗАКРЫТ (п. 7).
+-- CRUD только service_role (Edge Function). subject (внешний ID провайдера)
+-- не виден другим пользователям через REST API.
 drop policy if exists "ext_id_select" on public.palanart_external_identities;
 create policy "ext_id_select" on public.palanart_external_identities
-  for select to authenticated
-  using (public.is_admin() or user_id = auth.uid());
+  for select to service_role using (true);
 drop policy if exists "ext_id_insert" on public.palanart_external_identities;
 create policy "ext_id_insert" on public.palanart_external_identities
-  for insert to authenticated
-  with check (user_id = auth.uid());
+  for insert to service_role with check (true);
 drop policy if exists "ext_id_update" on public.palanart_external_identities;
 create policy "ext_id_update" on public.palanart_external_identities
-  for update to authenticated
-  using (public.is_admin() or user_id = auth.uid())
-  with check (public.is_admin() or user_id = auth.uid());
+  for update to service_role using (true) with check (true);
 drop policy if exists "ext_id_delete" on public.palanart_external_identities;
 create policy "ext_id_delete" on public.palanart_external_identities
-  for delete to authenticated
-  using (public.is_admin() or user_id = auth.uid());
+  for delete to service_role using (true);
 
 -- ----------------------------------------------------------------------------
--- 3. Аккаунт заказчика (создаётся автоматически при регистрации, п. 4)
+-- 3. Аккаунт заказчика (создаётся автоматически при регистрации)
 -- ----------------------------------------------------------------------------
 
 create table if not exists public.palanart_customers (
@@ -470,7 +456,7 @@ create policy "customers_delete" on public.palanart_customers
   for delete to authenticated
   using (public.is_admin() or user_id = auth.uid());
 
--- Автоматическое создание аккаунта заказчика при регистрации (п. 4).
+-- Автоматическое создание аккаунта заказчика при регистрации.
 create or replace function public.handle_new_customer()
 returns trigger
 language plpgsql
@@ -495,8 +481,36 @@ create trigger trg_handle_new_customer
   for each row execute function public.handle_new_customer();
 
 -- ----------------------------------------------------------------------------
--- 4. Заявки (п. 1, 2: не публичные, свои — свои)
+-- 4. Заявки (не публичные, свои — свои)
 -- ----------------------------------------------------------------------------
+
+create table if not exists public.palanart_leads (
+  id uuid primary key default gen_random_uuid(),
+  customer_user_id uuid not null references auth.users (id) on delete cascade,
+  profile_id uuid not null references public.palanart_profiles (id) on delete cascade,
+  event_date date,
+  city text,
+  budget_min integer,
+  budget_max integer,
+  event_type text,
+  description text,
+  contact_name text,
+  contact_phone text,
+  contact_email text,
+  status text not null default 'new'
+    check (status in ('new','contacted','in_progress','quoted','replied','accepted','declined','booked','completed','done','cancelled')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_palanart_leads_customer on public.palanart_leads (customer_user_id);
+create index if not exists idx_palanart_leads_profile on public.palanart_leads (profile_id);
+create index if not exists idx_palanart_leads_status on public.palanart_leads (status);
+
+drop trigger if exists trg_palanart_leads_touch on public.palanart_leads;
+create trigger trg_palanart_leads_touch
+  before update on public.palanart_leads
+  for each row execute function public.touch_updated_at();
 
 alter table public.palanart_leads enable row level security;
 
@@ -510,7 +524,7 @@ create policy "leads_select" on public.palanart_leads
     or public.is_profile_owner(profile_id)
   );
 
--- Создаёт только заказчик, только от своего имени (п. 4).
+-- Создаёт только заказчик, только от своего имени.
 drop policy if exists "leads_insert" on public.palanart_leads;
 create policy "leads_insert" on public.palanart_leads
   for insert to authenticated
@@ -523,9 +537,7 @@ create policy "leads_update" on public.palanart_leads
   using (
     public.is_admin()
     or customer_user_id = auth.uid()
-    or profile_id in (
-      select id from public.palanart_profiles where user_id = auth.uid()
-    )
+    or profile_id in (select id from public.palanart_profiles where user_id = auth.uid())
   );
 
 drop policy if exists "leads_delete" on public.palanart_leads;
@@ -559,7 +571,6 @@ create trigger trg_palanart_quotes_touch
 
 alter table public.palanart_quotes enable row level security;
 
--- Видят: исполнитель (своё предложение), заказчик (по своей заявке), админ.
 drop policy if exists "quotes_select" on public.palanart_quotes;
 create policy "quotes_select" on public.palanart_quotes
   for select to authenticated
@@ -569,7 +580,6 @@ create policy "quotes_select" on public.palanart_quotes
     or lead_id in (select id from public.palanart_leads where customer_user_id = auth.uid())
   );
 
--- Предложение отправляет исполнитель карточки, к которой ведёт заявка.
 drop policy if exists "quotes_insert" on public.palanart_quotes;
 create policy "quotes_insert" on public.palanart_quotes
   for insert to authenticated
@@ -618,7 +628,6 @@ create trigger trg_palanart_deals_touch
 
 alter table public.palanart_deals enable row level security;
 
--- Сделка видна только участникам и админу (п. 1).
 drop policy if exists "deals_select" on public.palanart_deals;
 create policy "deals_select" on public.palanart_deals
   for select to authenticated
@@ -679,7 +688,6 @@ create policy "reviews_select" on public.palanart_reviews
   for select to anon, authenticated
   using (public.is_admin() or status = 'published');
 
--- Отзыв оставляет авторизованный пользователь, один на карточку.
 drop policy if exists "reviews_insert" on public.palanart_reviews;
 create policy "reviews_insert" on public.palanart_reviews
   for insert to authenticated
@@ -776,7 +784,6 @@ create trigger trg_palanart_ads_touch
 
 alter table public.palanart_ads enable row level security;
 
--- Публично видны только активные баннеры в срок (пустые слоты не рендерятся).
 drop policy if exists "ads_select" on public.palanart_ads;
 create policy "ads_select" on public.palanart_ads
   for select to anon, authenticated
@@ -822,7 +829,7 @@ end;
 $$;
 
 -- ----------------------------------------------------------------------------
--- 9. Жалобы и обращения (п. 1: не публичные)
+-- 9. Жалобы и обращения (не публичные)
 -- ----------------------------------------------------------------------------
 
 create table if not exists public.palanart_complaints (
@@ -847,8 +854,6 @@ create trigger trg_palanart_complaints_touch
 
 alter table public.palanart_complaints enable row level security;
 
--- Жалобу может оставить и аноним (кнопка «Сообщить об ошибке»),
--- читать — только автор и админ.
 drop policy if exists "complaints_select" on public.palanart_complaints;
 create policy "complaints_select" on public.palanart_complaints
   for select to authenticated
@@ -871,7 +876,7 @@ create policy "complaints_delete" on public.palanart_complaints
   using (public.is_admin());
 
 -- ----------------------------------------------------------------------------
--- 10. Уведомления (п. 1: только адресат и админ)
+-- 10. Уведомления (только адресат и админ)
 -- ----------------------------------------------------------------------------
 
 create table if not exists public.palanart_notifications (
@@ -886,13 +891,7 @@ create table if not exists public.palanart_notifications (
 
 create index if not exists idx_palanart_notifications_user on public.palanart_notifications (user_id, read);
 
--- ============================================================
--- local_id: стабильный мост между ID локального кеша и строками
--- облака (п. 5). Позволяет идемпотентный upsert (on_conflict=local_id)
--- и обратный маппинг при pull. Частичный unique-индекс допускает
--- несколько NULL (строки, созданные напрямую в БД без локального
--- происхождения).
--- ============================================================
+-- local_id: стабильный мост между ID локального кеша и строками облака.
 alter table public.palanart_profiles      add column if not exists local_id text;
 alter table public.palanart_leads         add column if not exists local_id text;
 alter table public.palanart_quotes        add column if not exists local_id text;
@@ -911,10 +910,7 @@ create unique index if not exists uq_palanart_ads_local_id           on public.p
 create unique index if not exists uq_palanart_complaints_local_id    on public.palanart_complaints    (local_id) where local_id is not null;
 create unique index if not exists uq_palanart_notifications_local_id on public.palanart_notifications (local_id) where local_id is not null;
 
--- ============================================================
--- data jsonb: безпотерьный round-trip. Храним весь локальный объект,
--- чтобы при pull не терять поля, не имеющие типизированной колонки.
--- ============================================================
+-- data jsonb: безпотерьный round-trip.
 alter table public.palanart_profiles add column if not exists data jsonb not null default '{}'::jsonb;
 alter table public.palanart_leads add column if not exists data jsonb not null default '{}'::jsonb;
 alter table public.palanart_quotes add column if not exists data jsonb not null default '{}'::jsonb;
@@ -963,7 +959,6 @@ create table if not exists public.palanart_admin_actions (
 );
 
 create index if not exists idx_palanart_admin_actions_admin on public.palanart_admin_actions (admin_user_id);
-create index if not exists idx_palanart_admin_actions_created on public.palanart_admin_actions (created_at desc);
 
 alter table public.palanart_admin_actions enable row level security;
 
@@ -1115,6 +1110,29 @@ create policy "portfolio_delete" on public.palanart_portfolio_items
     or profile_id in (select id from public.palanart_profiles where user_id = auth.uid())
   );
 
+-- Публичное представление каталога: только опубликованные карточки,
+-- БЕЗ phone/email/user_id/data/status (п. 1, 4). local_id включён, чтобы
+-- sync-слой мог маппить строки облака в локальный кеш.
+-- SECURITY INVOKER OFF: аноним читает опубликованные карточки через view
+-- (фильтр status='published' в самом view). Прямое чтение palanart_profiles
+-- анонимом запрещено RLS.
+create or replace view public.palanart_profiles_public
+with (security_invoker = off)
+as
+select
+  id,
+  local_id,
+  coalesce(full_name, name) as name,
+  coalesce(name, full_name) as full_name,
+  role,
+  slug, category, city, price_min, price_max, description,
+  photo_url, portfolio, videos, skills, languages,
+  is_vip, vip_until, featured, rating, reviews_count, created_at
+from public.palanart_profiles
+where status = 'published';
+
+grant select on public.palanart_profiles_public to anon, authenticated;
+
 -- ----------------------------------------------------------------------------
 -- 14. Права доступа (GRANT) — без них PostgREST отвечает 401 (code 42501)
 -- ----------------------------------------------------------------------------
@@ -1143,9 +1161,7 @@ to anon, authenticated, service_role;
 grant select, insert, update, delete on public.palanart_admins to authenticated, service_role;
 grant select on public.palanart_admins to anon;
 
--- Явные EXECUTE: по умолчанию в PostgreSQL EXECUTE выдан PUBLIC.
--- Сужаем до нужных ролей (SECURITY DEFINER функции читают только
--- публичные таблицы и auth.uid(), но лучше не давать анониму лишний доступ).
+-- Явные EXECUTE: сужаем до нужных ролей.
 grant execute on function public.is_admin() to anon, authenticated, service_role;
 grant execute on function public.current_user_id() to anon, authenticated, service_role;
 grant execute on function public.has_lead_to_profile(uuid) to anon, authenticated, service_role;
@@ -1153,9 +1169,12 @@ grant execute on function public.is_profile_owner(uuid) to anon, authenticated, 
 grant execute on function public.track_ad_event(uuid, text) to anon, authenticated, service_role;
 grant execute on function public.touch_updated_at() to authenticated, service_role;
 grant execute on function public.handle_new_customer() to authenticated, service_role;
+grant execute on function public.guard_profile_privileged() to authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
 -- 15. Storage: медиафайлы (фото/видео портфолио)
+--     ЕДИНЫЙ путь: uploads/{uuid_owner}/... (п. 5). Клиент формирует путь
+--     как uploads/<auth.uid()>/<kind>/<ts>-<rand>.<ext>.
 -- ----------------------------------------------------------------------------
 
 insert into storage.buckets (id, name, public)
@@ -1168,31 +1187,38 @@ create policy "media_public_read" on storage.objects
   for select to anon, authenticated
   using (bucket_id = 'palanart-media');
 
--- Запись: только авторизованные. Бакет публичный (медиа для карточек),
--- поэтому вставка разрешена любому authenticated-пользователю; путь формируется
--- клиентом как uploads/<kind>/<ts>-<rand>.<ext>.
+-- Запись: только авторизованные, только в СВОЙ каталог uploads/{uid}/... (п. 5).
 drop policy if exists "media_owner_write" on storage.objects;
 create policy "media_owner_write" on storage.objects
   for insert to authenticated
-  with check (bucket_id = 'palanart-media');
+  with check (
+    bucket_id = 'palanart-media'
+    and (storage.foldername(name))[1] = 'uploads'
+    and (storage.foldername(name))[2] = auth.uid()::text
+  );
 
+-- Изменение: только владелец файла (uploads/{uid}/...).
 drop policy if exists "media_owner_update" on storage.objects;
 create policy "media_owner_update" on storage.objects
   for update to authenticated
   using (
     bucket_id = 'palanart-media'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = 'uploads'
+    and (storage.foldername(name))[2] = auth.uid()::text
   );
 
+-- Удаление: только владелец файла (uploads/{uid}/...).
 drop policy if exists "media_owner_delete" on storage.objects;
 create policy "media_owner_delete" on storage.objects
   for delete to authenticated
   using (
     bucket_id = 'palanart-media'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = 'uploads'
+    and (storage.foldername(name))[2] = auth.uid()::text
   );
 
 -- ============================================================================
--- КОНЕЦ СХЕМЫ
--- Проверка после применения: supabase/tests-rql.md
+-- КОНЕЦ СХЕМЫ 2.1
+-- Проверка после применения: supabase/test-rls.sql (локально) или
+-- supabase/tests-rql.md (в боевой базе).
 -- ============================================================================
