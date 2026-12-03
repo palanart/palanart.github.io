@@ -23,6 +23,11 @@ begin
     when exists (select 1 from pg_class where relname='palanart_profiles_public') then '2.1'
     else '2.0'
   end into v_detail;
+  if to_regclass('palanart_backup._mig22_checkpoint') is not null then
+    execute $q$select case when rolled_back_at is not null then '2.2 compatibility rollback'
+      when applied_at is not null then '2.2 atomic applied' else '2.2 incomplete checkpoint' end
+      from palanart_backup._mig22_checkpoint where id=1$q$ into v_detail;
+  end if;
   raise notice 'ПРОВЕРКА | - | Версия схемы: %', v_detail;
 
   -- 2. Колонка contacts_consent (2.2)

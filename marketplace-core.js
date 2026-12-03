@@ -2188,7 +2188,8 @@
       const raw = localStorage.getItem("sb-oimwiyncaxffcijqtmzf-auth-token");
       if (raw) {
         const parsed = JSON.parse(raw);
-        const token = parsed && parsed.session && parsed.session.access_token;
+        // supabase-js v2 stores the session itself; keep the older wrapper readable.
+        const token = parsed && (parsed.access_token || (parsed.session && parsed.session.access_token));
         if (token) headers.Authorization = "Bearer " + token;
       }
     } catch (error) { /* анонимный доступ */ }
@@ -2453,8 +2454,12 @@
       payload = payload.filter(function (r) { return r && r.id; });
     }
     if (!payload.length) return;
-    const result = await cloudFetch(table + "?on_conflict=local_id&select=id,local_id", {
+    // Auth already creates the owner's profile with id=auth.uid(). Merge that
+    // row by its primary key; local_id is still null before the first card save.
+    const conflictColumn = collectionKey === "profiles" ? "id" : "local_id";
+    const result = await cloudFetch(table + "?on_conflict=" + conflictColumn + "&select=id,local_id", {
       method: "POST",
+      headers: Object.assign(cloudAuthHeaders(), { "Prefer": "resolution=merge-duplicates,return=representation" }),
       body: JSON.stringify(payload)
     });
     if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {

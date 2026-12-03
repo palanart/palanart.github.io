@@ -50,8 +50,9 @@
 --   9. Секреты (botToken, SMTP, OAuth client secrets) НЕ в публичном коде
 --      (auth-config.js — только publishable-ключ; секреты — в Supabase Secrets).
 --
--- ПРИМЕНЕНИЕ: Supabase Dashboard → SQL Editor → выполнить весь скрипт.
--- Скрипт идемпотентен: повторное выполнение безопасно.
+-- SOURCE: для боевой базы использовать только собранный migration.sql,
+-- содержащий снимок, эту схему и проверки в ОДНОЙ транзакции.
+-- Не запускать schema.sql отдельно в боевой базе.
 --
 -- ПОСЛЕ ПРИМЕНЕНИЯ:
 --   a) Сделать администратора (замените <ADMIN_USER_UUID> на id из
@@ -173,7 +174,7 @@ declare
   v_was_booked boolean;
   v_now_booked boolean;
 begin
-  v_was_booked := old.status in ('booked','completed','done');
+  v_was_booked := tg_op = 'UPDATE' and old.status in ('booked','completed','done');
   v_now_booked := new.status in ('booked','completed','done');
 
   -- Серверный контекст: service_role (Edge Functions, админ-панель через
@@ -204,6 +205,19 @@ begin
     return new;
   end if;
 
+  if tg_op = 'INSERT' then
+    if not v_is_customer or new.status <> 'new' or new.contacts_consent then
+      raise exception 'guard_lead_status: новая заявка должна иметь статус new без согласия на контакты';
+    end if;
+    return new;
+  end if;
+
+  -- Neither participant may move an existing lead to another account/profile.
+  if new.customer_user_id is distinct from old.customer_user_id
+     or new.profile_id is distinct from old.profile_id then
+    raise exception 'guard_lead_status: участники заявки неизменяемы';
+  end if;
+
   if not (v_is_customer or v_is_performer) then
     raise exception 'guard_lead_status: нет прав на изменение заявки';
   end if;
@@ -220,6 +234,9 @@ begin
   end if;
 
   -- Заказчик: только new -> contacted / new -> cancelled.
+  if new.contacts_consent is distinct from old.contacts_consent then
+    raise exception 'guard_lead_status: согласие на контакты даёт исполнитель';
+  end if;
   if new.status = old.status then
     return new;
   end if;
@@ -246,6 +263,9 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
+  -- Existing Auth/OAuth sync inserts id without user_id. Keep the two keys
+  -- consistent for those inserts as well as client writes; do not replace Auth.
+  new.user_id := new.id;
   -- Гард действует только для обычных пользователей (есть sub в JWT).
   -- service_role (Edge Functions, auth.uid() IS NULL) и админ проходят свободно.
   if auth.uid() is not null and not public.is_admin() then
@@ -418,14 +438,14 @@ create policy "profiles_select" on public.palanart_profiles
 drop policy if exists "profiles_insert" on public.palanart_profiles;
 create policy "profiles_insert" on public.palanart_profiles
   for insert to authenticated
-  with check (user_id = auth.uid());
+  with check (id = auth.uid() and user_id = auth.uid());
 
 -- Меняет: владелец (свою) или админ (любую).
 drop policy if exists "profiles_update" on public.palanart_profiles;
 create policy "profiles_update" on public.palanart_profiles
   for update to authenticated
   using (public.is_admin() or user_id = auth.uid())
-  with check (public.is_admin() or user_id = auth.uid());
+  with check (public.is_admin() or (id = auth.uid() and user_id = auth.uid()));
 
 -- Удаляет: владелец (свою) или админ (любую).
 drop policy if exists "profiles_delete" on public.palanart_profiles;
@@ -604,12 +624,8 @@ create table if not exists public.palanart_leads (
 -- Доводим до нужных приложению колонок (не-деструктивно).
 alter table public.palanart_leads add column if not exists contacts_consent boolean not null default false;
 
--- Бэкап-заполнение: заявки, уже в booked/completed/done до 2.2, считаются
--- согласованными (статус мог выставить только исполнитель/админ).
-update public.palanart_leads
-set contacts_consent = true
-where status in ('booked','completed','done')
-  and coalesce(contacts_consent, false) = false;
+-- Historical statuses are not evidence of consent. Existing false values stay
+-- false until the performer/admin explicitly consents.
 
 create index if not exists idx_palanart_leads_customer on public.palanart_leads (customer_user_id);
 create index if not exists idx_palanart_leads_profile on public.palanart_leads (profile_id);
@@ -622,7 +638,7 @@ create trigger trg_palanart_leads_touch
 
 drop trigger if exists trg_palanart_leads_guard on public.palanart_leads;
 create trigger trg_palanart_leads_guard
-  before update on public.palanart_leads
+  before insert or update on public.palanart_leads
   for each row execute function public.guard_lead_status();
 
 alter table public.palanart_leads enable row level security;
@@ -641,7 +657,7 @@ create policy "leads_select" on public.palanart_leads
 drop policy if exists "leads_insert" on public.palanart_leads;
 create policy "leads_insert" on public.palanart_leads
   for insert to authenticated
-  with check (customer_user_id = auth.uid());
+  with check (customer_user_id = auth.uid() and status = 'new' and not contacts_consent);
 
 -- Меняет: заказчик (отмена), исполнитель (статус), админ.
 drop policy if exists "leads_update" on public.palanart_leads;
