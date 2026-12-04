@@ -77,15 +77,20 @@ create table if not exists palanart_backup._mig21_ext_identities_backup as
 select * from public.palanart_external_identities;
 
 -- 0.2. Метаданные: политики RLS (для восстановления)
+-- П. 5: roles — NULL означает политику для PUBLIC (без TO-списка).
+-- NOT NULL запрещал хранить PUBLIC-политики — исправлено.
 create table if not exists palanart_backup._mig21_policies_backup (
   table_name text not null,
   policy_name text not null,
-  cmd text not null,           -- SELECT/INSERT/UPDATE/DELETE
-  roles text not null,
+  cmd text not null,           -- pg_policy.polcmd: r=SELECT, a=ALL/INSERT, w=UPDATE, d=DELETE
+  roles text,
   qual text,                   -- USING (...)
   with_check text,             -- WITH CHECK (...)
   primary key (table_name, policy_name)
 );
+-- Для БД, где таблица уже существовала со старым NOT NULL:
+alter table palanart_backup._mig21_policies_backup
+  alter column roles drop not null;
 
 do $$
 begin
@@ -97,13 +102,10 @@ begin
     select
       n.nspname || '.' || c.relname as table_name,
       p.polname as policy_name,
-      case p.polcmd
-        when 'r' then 'SELECT'
-        when 'a' then 'INSERT'
-        when 'w' then 'UPDATE'
-        when 'd' then 'DELETE'
-        else 'UNKNOWN'
-      end as cmd,
+      -- П. 5: cmd хранит ТОЧНОЕ значение pg_policy.polcmd без потерь:
+      --   'r'=SELECT, 'a'=ALL(в PostgreSQL INSERT-политики тоже имеют 'a'),
+      --   'w'=UPDATE, 'd'=DELETE. Восстановление использует это же значение.
+      p.polcmd as cmd,
       (select string_agg(r.rolname, ',' order by r.rolname)
          from pg_roles r
         where r.oid = any(p.polroles)) as roles,
@@ -384,10 +386,13 @@ begin
     end if;
     if not public.is_admin() then
       -- Заказчик: только status='new', consent=false.
+      -- Ревизия: отклоняем явно (raise) — тихий сброс маскировал атаку.
       if new.status <> 'new' then
-        new.status := 'new';
+        raise exception 'guard_lead_status: заказчик создаёт заявку со статусом % (допустим только new)', new.status;
       end if;
-      new.contacts_consent := false;
+      if new.contacts_consent then
+        raise exception 'guard_lead_status: заказчик создаёт заявку с contacts_consent=true (допустим только false)';
+      end if;
     end if;
     return new;
   end if;
@@ -864,8 +869,10 @@ create trigger trg_palanart_leads_touch
   for each row execute function public.touch_updated_at();
 
 drop trigger if exists trg_palanart_leads_guard on public.palanart_leads;
+-- Ревизия: BEFORE INSERT OR UPDATE — гард работает и на создании заявки
+-- (заказчик может создать только status='new' + consent=false).
 create trigger trg_palanart_leads_guard
-  before update on public.palanart_leads
+  before insert or update on public.palanart_leads
   for each row execute function public.guard_lead_status();
 
 alter table public.palanart_leads enable row level security;

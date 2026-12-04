@@ -185,22 +185,48 @@ end $$;
 -- ----------------------------------------------------------------------------
 -- 5. ВОССТАНОВЛЕНИЕ СТОЛБНЫХ ПОЛИТИК (из snapshot)
 -- ----------------------------------------------------------------------------
+-- П. 5: восстанавливаются ВСЕ типы политик из снапшота:
+--   * ALL        (cmd='ALL')
+--   * PUBLIC     (roles IS NULL -> to public)
+--   * RESTRICTIVE (конкретные роли + using/with check)
+-- П. 9: политика пропускается, если её таблица уже удалена (2.3-таблицы).
 do $$
 declare
   r record;
   v_roles text[];
   v_sql text;
+  v_table_exists boolean;
 begin
   for r in
     select table_name, policy_name, cmd, roles, qual, with_check
     from palanart_backup._mig21_policies_backup
   loop
-    select array_agg(trim(x)) into v_roles
-    from unnest(string_to_array(r.roles, ',')) as x;
+    select exists (
+      select 1 from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = split_part(r.table_name, '.', 1)
+        and c.relname = split_part(r.table_name, '.', 2)
+    ) into v_table_exists;
 
-    v_sql := format('create policy %I on %s for %s to %s',
-      r.policy_name, r.table_name, r.cmd,
-      coalesce(array_to_string(v_roles, ', '), 'public'));
+    if not v_table_exists then
+      raise notice 'rollback: политика % на % пропущена (таблица не существует)',
+        r.policy_name, r.table_name;
+      continue;
+    end if;
+
+    select array_agg(trim(x)) into v_roles
+    from unnest(string_to_array(r.roles, ',')) as x
+    where trim(x) <> '';
+
+    -- roles IS NULL в снапшоте = политика для PUBLIC (без TO-списка)
+    if r.roles is null then
+      v_sql := format('create policy %I on %s for %s',
+        r.policy_name, r.table_name, r.cmd);
+    else
+      v_sql := format('create policy %I on %s for %s to %s',
+        r.policy_name, r.table_name, r.cmd,
+        coalesce(array_to_string(v_roles, ', '), 'public'));
+    end if;
 
     if r.qual is not null and r.qual <> '' then
       v_sql := v_sql || format(' using (%s)', r.qual);
