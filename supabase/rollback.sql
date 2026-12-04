@@ -186,19 +186,22 @@ end $$;
 -- 5. ВОССТАНОВЛЕНИЕ СТОЛБНЫХ ПОЛИТИК (из snapshot)
 -- ----------------------------------------------------------------------------
 -- П. 5: восстанавливаются ВСЕ типы политик из снапшота:
---   * ALL        (cmd='ALL')
---   * PUBLIC     (roles IS NULL -> to public)
+--   * ALL         (polcmd='*' -> for all)
+--   * PUBLIC      (roles IS NULL -> без TO-списка)
 --   * RESTRICTIVE (конкретные роли + using/with check)
+--   * AS PERMISSIVE / AS RESTRICTIVE (по сохранённому polpermissive)
 -- П. 9: политика пропускается, если её таблица уже удалена (2.3-таблицы).
 do $$
 declare
   r record;
   v_roles text[];
   v_sql text;
+  v_cmd text;
+  v_perm text;
   v_table_exists boolean;
 begin
   for r in
-    select table_name, policy_name, cmd, roles, qual, with_check
+    select table_name, policy_name, cmd, roles, qual, with_check, permissive
     from palanart_backup._mig21_policies_backup
   loop
     select exists (
@@ -214,17 +217,36 @@ begin
       continue;
     end if;
 
+    -- pg_policy.polcmd -> SQL-команда (подтверждено эмпирически на PG 15/17):
+    --   r=SELECT, a=INSERT, w=UPDATE, d=DELETE, *=ALL
+    v_cmd := case r.cmd
+      when 'r' then 'SELECT'
+      when 'a' then 'INSERT'
+      when 'w' then 'UPDATE'
+      when 'd' then 'DELETE'
+      when '*' then 'ALL'
+      else 'ALL'
+    end;
+
+    -- pg_policy.polpermissive -> AS PERMISSIVE / AS RESTRICTIVE.
+    -- NULL в старых снапшотах = значение по умолчанию (PERMISSIVE).
+    v_perm := case
+      when r.permissive is null then 'as permissive'
+      when r.permissive then 'as permissive'
+      else 'as restrictive'
+    end;
+
     select array_agg(trim(x)) into v_roles
     from unnest(string_to_array(r.roles, ',')) as x
     where trim(x) <> '';
 
     -- roles IS NULL в снапшоте = политика для PUBLIC (без TO-списка)
     if r.roles is null then
-      v_sql := format('create policy %I on %s for %s',
-        r.policy_name, r.table_name, r.cmd);
+      v_sql := format('create policy %I on %s %s for %s',
+        r.policy_name, r.table_name, v_perm, v_cmd);
     else
-      v_sql := format('create policy %I on %s for %s to %s',
-        r.policy_name, r.table_name, r.cmd,
+      v_sql := format('create policy %I on %s %s for %s to %s',
+        r.policy_name, r.table_name, v_perm, v_cmd,
         coalesce(array_to_string(v_roles, ', '), 'public'));
     end if;
 

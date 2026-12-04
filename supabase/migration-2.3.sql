@@ -82,15 +82,18 @@ select * from public.palanart_external_identities;
 create table if not exists palanart_backup._mig21_policies_backup (
   table_name text not null,
   policy_name text not null,
-  cmd text not null,           -- pg_policy.polcmd: r=SELECT, a=ALL/INSERT, w=UPDATE, d=DELETE
+  cmd text not null,           -- pg_policy.polcmd: r=SELECT, a=INSERT, w=UPDATE, d=DELETE, *=ALL
   roles text,
   qual text,                   -- USING (...)
   with_check text,             -- WITH CHECK (...)
+  permissive boolean,          -- pg_policy.polpermissive: t=AS PERMISSIVE, f=AS RESTRICTIVE
   primary key (table_name, policy_name)
 );
--- Для БД, где таблица уже существовала со старым NOT NULL:
+-- Для БД, где таблица уже существовала со старым NOT NULL / без колонки permissive:
 alter table palanart_backup._mig21_policies_backup
   alter column roles drop not null;
+alter table palanart_backup._mig21_policies_backup
+  add column if not exists permissive boolean;
 
 do $$
 begin
@@ -98,19 +101,20 @@ begin
   if not exists (select 1 from palanart_backup._mig21_migration_done where step = 'snapshot_policies') then
     insert into palanart_backup._mig21_migration_done (step) values ('snapshot_policies');
     insert into palanart_backup._mig21_policies_backup
-      (table_name, policy_name, cmd, roles, qual, with_check)
+      (table_name, policy_name, cmd, roles, qual, with_check, permissive)
     select
       n.nspname || '.' || c.relname as table_name,
       p.polname as policy_name,
-      -- П. 5: cmd хранит ТОЧНОЕ значение pg_policy.polcmd без потерь:
-      --   'r'=SELECT, 'a'=ALL(в PostgreSQL INSERT-политики тоже имеют 'a'),
-      --   'w'=UPDATE, 'd'=DELETE. Восстановление использует это же значение.
-      p.polcmd as cmd,
+      -- cmd хранит ТОЧНОЕ значение pg_policy.polcmd без потерь:
+      --   'r'=SELECT, 'a'=INSERT, 'w'=UPDATE, 'd'=DELETE, '*'=ALL.
+      --   Откат (rollback.sql секция 5) преобразует в SQL-команду.
+      p.polcmd::text as cmd,
       (select string_agg(r.rolname, ',' order by r.rolname)
          from pg_roles r
         where r.oid = any(p.polroles)) as roles,
       pg_get_expr(p.polqual, p.polrelid) as qual,
-      pg_get_expr(p.polwithcheck, p.polrelid) as with_check
+      pg_get_expr(p.polwithcheck, p.polrelid) as with_check,
+      p.polpermissive as permissive
     from pg_policy p
     join pg_class c on c.oid = p.polrelid
     join pg_namespace n on n.oid = c.relnamespace
