@@ -2181,19 +2181,62 @@
     }
   }
 
+  // Ключ localStorage, в котором Supabase SDK хранит сессию:
+  // "sb-<project_ref>-auth-token" (project_ref — из URL проекта).
+  function authTokenKey() {
+    const cfg = cloudConfig();
+    const match = String(cfg.url || "").match(/https?:\/\/([a-z0-9]+)\./i);
+    return "sb-" + (match ? match[1] : "oimwiyncaxffcijqtmzf") + "-auth-token";
+  }
+
+  // Сессия из хранилища SDK. Поддерживаются ОБА формата:
+  // - новый (supabase-js v2.1xx): плоский объект { access_token, refresh_token, expires_at, user };
+  // - старый: { session: { access_token, ... } }.
+  // Без этой поддержки cloudAuthHeaders() не передавал Authorization,
+  // и админ-REST работал анонимно (обнаружено браузерным тестом 04.12).
+  function readStoredSession() {
+    try {
+      const raw = localStorage.getItem(authTokenKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const session = (parsed.session && typeof parsed.session === "object") ? parsed.session : parsed;
+      if (!session.access_token) return null;
+      return session;
+    } catch (error) { return null; }
+  }
+
   function cloudAuthHeaders() {
     const cfg = cloudConfig();
     const headers = { "apikey": cfg.key, "Content-Type": "application/json" };
-    try {
-      const raw = localStorage.getItem("sb-oimwiyncaxffcijqtmzf-auth-token");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        // supabase-js v2 stores the session itself; keep the older wrapper readable.
-        const token = parsed && (parsed.access_token || (parsed.session && parsed.session.access_token));
-        if (token) headers.Authorization = "Bearer " + token;
-      }
-    } catch (error) { /* анонимный доступ */ }
+    // merge 2026-12-04: обе ветки независимо исправили поддержку обоих форматов сессии;
+    // оставляем вариант с динамическим authTokenKey() и общим readStoredSession().
+    const session = readStoredSession();
+    if (session) headers.Authorization = "Bearer " + session.access_token;
     return headers;
+  }
+
+  // Текущая сессия Supabase (п. 3): сервер проверяет JWT,
+  // клиент читает payload только для отображения.
+  function adminGetSession() {
+    const session = readStoredSession();
+    if (!session) return null;
+    let payload = {};
+    try {
+      const b64 = String(session.access_token).split(".")[1] || "";
+      payload = JSON.parse(atob(b64.replace(/-/g, "+").replace(/_/g, "/")));
+    } catch (decodeError) { payload = {}; }
+    return {
+      userId: payload.sub || null,
+      email: payload.email || null,
+      expiresAt: session.expires_at ? new Date(session.expires_at * 1000) : null
+    };
+  }
+
+  // Выход: удаляем сессию из хранилища SDK (п. 20 ТЗ).
+  async function adminSignOut() {
+    try { localStorage.removeItem(authTokenKey()); } catch (error) { /* ignore */ }
+    return { ok: true };
   }
 
   async function cloudFetch(path, init) {
@@ -2615,6 +2658,117 @@
     });
   }
 
+  // ============================================================================
+  // ADMIN CLOUD (Supabase) — п. 7: управление профилями, заявками и настройками
+  // через рабочую базу вместо localStorage. Права проверяет СЕРВЕР (RLS +
+  // is_admin()); клиент лишь отправляет запросы с токеном сессии.
+  // ============================================================================
+
+  // Административные права — только через RPC is_admin() (SECURITY DEFINER).
+  async function adminRpcIsAdmin() {
+    const cfg = cloudConfig();
+    if (!cfg.url || !cfg.key) return false;
+    try {
+      const response = await fetch(cfg.url + "/rest/v1/rpc/is_admin", {
+        method: "POST",
+        headers: cloudAuthHeaders(),
+        body: JSON.stringify({})
+      });
+      if (!response.ok) return false;
+      const body = await response.json();
+      return body === true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  async function adminFetchProfiles() {
+    const res = await cloudFetch("palanart_profiles?select=*&order=created_at.desc");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
+  }
+
+  async function adminUpdateProfile(id, patch) {
+    const res = await cloudFetch("palanart_profiles?id=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
+  }
+
+  async function adminFetchLeads() {
+    const res = await cloudFetch("palanart_leads?select=*&order=created_at.desc");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
+  }
+
+  async function adminUpdateLead(id, patch) {
+    const res = await cloudFetch("palanart_leads?id=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
+  }
+
+  // Котировки по заявкам (для вкладки «Заявки»).
+  async function adminFetchQuotes() {
+    const res = await cloudFetch("palanart_quotes?select=*&order=created_at.desc&limit=200");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
+  }
+
+  // Настройки: ключевые пары (key -> jsonb value).
+  async function adminFetchSettings() {
+    const res = await cloudFetch("palanart_settings?select=key,value,updated_at");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    const map = {};
+    (Array.isArray(res.body) ? res.body : []).forEach(function (row) {
+      map[row.key] = row.value;
+    });
+    return { ok: true, map: map };
+  }
+
+  async function adminSaveSetting(key, value) {
+    const res = await cloudFetch("palanart_settings", {
+      method: "POST",
+      headers: Object.assign({}, cloudAuthHeaders(), {
+        "Prefer": "resolution=merge-duplicates",
+        "Content-Type": "application/json"
+      }),
+      body: JSON.stringify({ key: key, value: value })
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true };
+  }
+
+  // Журнал административных действий (п. 60 ТЗ).
+  async function adminLogAction(action, entity, entityId, details) {
+    const res = await cloudFetch("palanart_admin_actions", {
+      method: "POST",
+      headers: Object.assign({}, cloudAuthHeaders(), {
+        "Prefer": "return=minimal",
+        "Content-Type": "application/json"
+      }),
+      body: JSON.stringify({
+        action: action,
+        entity: entity || null,
+        entity_id: entityId || null,
+        details: details || {}
+      })
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true };
+  }
+
+  async function adminFetchActions(limit) {
+    const n = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
+    const res = await cloudFetch("palanart_admin_actions?select=*&order=created_at.desc&limit=" + n);
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
+  }
+
   window.MarketplaceStore = {
     authProtocolVersion: 2,
     DB_KEY: DB_KEY,
@@ -2747,7 +2901,20 @@
     initCloudSync: initCloudSync,
     getCloudState: getCloudState,
     uploadMediaFile: uploadMediaFile,
-    mediaPublicUrl: mediaPublicUrl
+    mediaPublicUrl: mediaPublicUrl,
+    // Admin cloud (Supabase) — п. 7
+    adminGetSession: adminGetSession,
+    adminSignOut: adminSignOut,
+    adminRpcIsAdmin: adminRpcIsAdmin,
+    adminFetchProfiles: adminFetchProfiles,
+    adminUpdateProfile: adminUpdateProfile,
+    adminFetchLeads: adminFetchLeads,
+    adminUpdateLead: adminUpdateLead,
+    adminFetchQuotes: adminFetchQuotes,
+    adminFetchSettings: adminFetchSettings,
+    adminSaveSetting: adminSaveSetting,
+    adminLogAction: adminLogAction,
+    adminFetchActions: adminFetchActions
   };
 
   // Auto-start cloud sync on load (no-op if tables not created yet).

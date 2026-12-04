@@ -8,6 +8,7 @@
     // SMTP verified on 2026-12-03 by actual receipt of confirmation and recovery
     // emails, verification of the account, and a test-account password reset.
     // Exact palanart.ru confirmation/recovery redirect URLs are configured.
+    // (merge 2026-12-04: comment из main — более полная формулировка)
     emailConfirmationReady: true,
     // Email notifications (free EmailJS plan, up to 200 emails/month).
     // Owner: create a free account at https://www.emailjs.com, add an SMTP
