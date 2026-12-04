@@ -2189,40 +2189,46 @@
     return "sb-" + (match ? match[1] : "oimwiyncaxffcijqtmzf") + "-auth-token";
   }
 
+  // Сессия из хранилища SDK. Поддерживаются ОБА формата:
+  // - новый (supabase-js v2.1xx): плоский объект { access_token, refresh_token, expires_at, user };
+  // - старый: { session: { access_token, ... } }.
+  // Без этой поддержки cloudAuthHeaders() не передавал Authorization,
+  // и админ-REST работал анонимно (обнаружено браузерным тестом 04.12).
+  function readStoredSession() {
+    try {
+      const raw = localStorage.getItem(authTokenKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const session = (parsed.session && typeof parsed.session === "object") ? parsed.session : parsed;
+      if (!session.access_token) return null;
+      return session;
+    } catch (error) { return null; }
+  }
+
   function cloudAuthHeaders() {
     const cfg = cloudConfig();
     const headers = { "apikey": cfg.key, "Content-Type": "application/json" };
-    try {
-      const raw = localStorage.getItem(authTokenKey());
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const token = parsed && parsed.session && parsed.session.access_token;
-        if (token) headers.Authorization = "Bearer " + token;
-      }
-    } catch (error) { /* анонимный доступ */ }
+    const session = readStoredSession();
+    if (session) headers.Authorization = "Bearer " + session.access_token;
     return headers;
   }
 
   // Текущая сессия Supabase (п. 3): сервер проверяет JWT,
   // клиент читает payload только для отображения.
   function adminGetSession() {
+    const session = readStoredSession();
+    if (!session) return null;
+    let payload = {};
     try {
-      const raw = localStorage.getItem(authTokenKey());
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      const session = parsed && parsed.session;
-      if (!session || !session.access_token) return null;
-      let payload = {};
-      try {
-        const b64 = String(session.access_token).split(".")[1] || "";
-        payload = JSON.parse(atob(b64.replace(/-/g, "+").replace(/_/g, "/")));
-      } catch (decodeError) { payload = {}; }
-      return {
-        userId: payload.sub || null,
-        email: payload.email || null,
-        expiresAt: session.expires_at ? new Date(session.expires_at * 1000) : null
-      };
-    } catch (error) { return null; }
+      const b64 = String(session.access_token).split(".")[1] || "";
+      payload = JSON.parse(atob(b64.replace(/-/g, "+").replace(/_/g, "/")));
+    } catch (decodeError) { payload = {}; }
+    return {
+      userId: payload.sub || null,
+      email: payload.email || null,
+      expiresAt: session.expires_at ? new Date(session.expires_at * 1000) : null
+    };
   }
 
   // Выход: удаляем сессию из хранилища SDK (п. 20 ТЗ).

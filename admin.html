@@ -485,11 +485,30 @@
       signInEmail: function (email, password) {
         return getClient().auth.signInWithPassword({ email: email, password: password });
       },
+      // Понятные сообщения об ошибках входа (п. 88 ТЗ).
+      loginErrorMessage: function (error) {
+        var code = error && (error.code || error.error_code) || "";
+        var map = {
+          invalid_credentials: "Неверный e-mail или пароль.",
+          email_not_confirmed: "Подтвердите e-mail по ссылке из письма. Затем войдите в кабинет.",
+          user_banned: "Доступ к аккаунту ограничен. Обратитесь в поддержку.",
+          over_email_send_rate_limit: "Слишком много попыток. Подождите несколько минут.",
+          over_request_rate_limit: "Слишком много попыток. Подождите несколько минут.",
+          session_not_found: "Сессия закончилась. Войдите ещё раз."
+        };
+        return map[code] || (error && (error.message || error.msg)) || "Вход не удался. Проверьте e-mail и пароль.";
+      },
       signInGoogle: function () {
-        var url = new URL(SUPABASE_URL);
+        // Ревизия: redirectTo — адрес САЙТА (https://palanart.ru/admin.html),
+        // а не SUPABASE_URL. После OAuth пользователь возвращается на сайт,
+        // где SDK (detectSessionInUrl) подхватывает сессию из URL.
+        // На localhost — локальный origin (разработка).
+        var redirect = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+          ? window.location.origin + "/admin.html"
+          : "https://palanart.ru/admin.html";
         return getClient().auth.signInWithOAuth({
           provider: "google",
-          options: { redirectTo: url.origin + window.location.pathname }
+          options: { redirectTo: redirect }
         });
       },
       signOut: function () { return getClient().auth.signOut(); }
@@ -1233,7 +1252,7 @@
       showMessage("login-message", "Входим…", "info");
       auth.signInEmail(email, password).then(function (res) {
         if (res.error) {
-          showMessage("login-message", res.error.message || "Вход не удался. Проверьте e-mail и пароль.", "error");
+          showMessage("login-message", auth.loginErrorMessage(res.error), "error");
           return;
         }
         return checkAdminAccess();
