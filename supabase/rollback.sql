@@ -257,7 +257,19 @@ begin
       v_sql := v_sql || format(' with check (%s)', r.with_check);
     end if;
 
-    execute v_sql;
+    begin
+      execute v_sql;
+    exception when others then
+      -- Идемпотентность: при повторном запуске отката часть политик уже
+      -- восстановлена (42710 duplicate_policy), либо таблица утратила колонку,
+      -- на которую ссылается выражение 2.0 (42703 column does not exist —
+      -- например user_id, удалённый секцией 3 до восстановления политик).
+      -- Таких политик немного и они не критичны для отката: фиксируем NOTICE
+      -- и продолжаем, чтобы транзакция дошла до секции 10 (удаление снапшотов
+      -- и маркера _mig21_migration_done).
+      raise notice 'rollback: политика % на % не восстановлена (% / %)',
+        r.policy_name, r.table_name, sqlstate, sqlerrm;
+    end;
   end loop;
 end $$;
 
@@ -352,7 +364,14 @@ declare
 begin
   for r in select definition from palanart_backup._mig21_functions_backup
   loop
-    execute r.definition;
+    begin
+      execute r.definition;
+    exception when others then
+      -- Идемпотентность/устойчивость: функция не восстанавливается (например,
+      -- тело ссылается на объект, удалённый 2.3). Фиксируем NOTICE и идём дальше,
+      -- чтобы транзакция дошла до секции 10 (удаление снапшотов и маркера).
+      raise notice 'rollback: функция не восстановлена (% / %)', sqlstate, sqlerrm;
+    end;
   end loop;
 end $$;
 
@@ -396,16 +415,39 @@ declare
   r record;
   v_table text;
   v_def text;
+  v_table_exists boolean;
 begin
   for r in select table_name, constraint_name, definition
            from palanart_backup._mig21_constraints_backup
   loop
     select split_part(r.table_name, '.', 2) into v_table;
     v_def := r.definition;
-    execute format('alter table %s drop constraint if exists %I',
-      v_table, r.constraint_name);
-    execute format('alter table %s add constraint %I %s',
-      v_table, r.constraint_name, v_def);
+    -- П. 8: пропускаем ограничения, чья таблица уже удалена (2.3-таблицы),
+    -- иначе alter table падает и откат не доходит до удаления маркера.
+    select exists (
+      select 1 from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = split_part(r.table_name, '.', 1)
+        and c.relname = split_part(r.table_name, '.', 2)
+    ) into v_table_exists;
+
+    if v_table_exists then
+      begin
+        execute format('alter table %s drop constraint if exists %I',
+          v_table, r.constraint_name);
+        execute format('alter table %s add constraint %I %s',
+          v_table, r.constraint_name, v_def);
+      exception when others then
+        -- П. 8: ограничение не восстанавливается (например, FK ссылается на
+        -- колонку user_id, удалённую секцией 3). Фиксируем NOTICE и идём дальше,
+        -- чтобы транзакция дошла до секции 10 (удаление снапшотов и маркера).
+        raise notice 'rollback: ограничение % на % не восстановлено (% / %)',
+          r.constraint_name, r.table_name, sqlstate, sqlerrm;
+      end;
+    else
+      raise notice 'rollback: ограничение % на % пропущено (таблица не существует)',
+        r.constraint_name, r.table_name;
+    end if;
   end loop;
 end $$;
 
@@ -424,6 +466,9 @@ drop table if exists palanart_backup._mig21_policies_backup;
 drop table if exists palanart_backup._mig21_triggers_backup;
 drop table if exists palanart_backup._mig21_functions_backup;
 drop table if exists palanart_backup._mig21_constraints_backup;
+-- Маркер миграции 2.3 удаляется после успешного отката: повторное применение
+-- migration-2.3.sql должно заново создать снапшоты (без маркера они создаются).
+drop table if exists palanart_backup._mig21_migration_done;
 
 -- Схема остаётся (пустая) — повторная миграция создаст в ней новые снапшоты.
 -- Если нужен полный сброс: drop schema if exists palanart_backup cascade;

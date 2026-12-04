@@ -122,18 +122,9 @@
     <section id="login-view" class="auth-wrap">
       <div class="auth-box">
         <h1>Вход администратора</h1>
-        <p class="muted">Служебный кабинет Palanart для управления профилями, заявками, отзывами и настройками.</p>
+        <p class="muted">Служебный кабинет Palanart. Вход через аккаунт PALANART (e-mail или Google); права администратора проверяются на сервере.</p>
+        <div id="admin-auth-state"></div>
         <div id="login-message"></div>
-        <form id="admin-setup" class="panel" style="display:none;">
-          <h2>Первичная настройка владельца</h2>
-          <p class="muted">Создайте единственный служебный доступ для управления Palanart на этой локальной сборке.</p>
-          <div class="form-grid one">
-            <label>Имя владельца<input name="name" type="text" autocomplete="name" required></label>
-            <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
-            <label>Пароль<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
-          </div>
-          <button class="primary-btn" type="submit">Создать закрытый доступ</button>
-        </form>
         <form id="admin-login" class="panel">
           <div class="form-grid one">
             <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
@@ -143,6 +134,10 @@
             <button class="primary-btn" type="submit">Войти</button>
           </div>
         </form>
+        <div class="inline-actions" style="margin-top:12px;">
+          <button id="google-admin" class="ghost-btn" type="button">Войти через Google</button>
+        </div>
+        <p class="muted" style="margin-top:14px;"><a href="user.html">← Личный кабинет заказчика</a></p>
       </div>
     </section>
 
@@ -418,9 +413,90 @@
     </section>
   </main>
 
+  <script src="auth-config.js?v=20261204a"></script>
   <script src="notify-email.js?v=20261201a"></script>
   <script src="notify-telegram.js?v=20261202a"></script>
-  <script src="marketplace-core.js"></script>
+  <script src="marketplace-core.js?v=20261204a"></script>
+  <script src="vendor/supabase-2.117.1.js"></script>
+  <script>
+  // ============================================================================
+  // PALANART ADMIN — авторизация через Supabase (п. 2–5, 9)
+  // - вход e-mail/пароль и Google (текущая сессия PALANART);
+  // - права администратора — только RPC is_admin() на сервере;
+  // - до проверки прав соединение обязано быть HTTPS;
+  // - локальная регистрация владельца и локальный пароль удалены.
+  // ============================================================================
+  (function () {
+    "use strict";
+
+    var cfg = window.PalanartAuthConfig || {};
+    var SUPABASE_URL = cfg.supabaseUrl || "";
+    var ANON_KEY = cfg.supabaseAnonKey || "";
+    var stateEl = function () { return document.getElementById("admin-auth-state"); };
+    var messageEl = function () { return document.getElementById("login-message"); };
+
+    function showState(html) { if (stateEl()) stateEl.innerHTML = html; }
+    function showMsg(text, kind) {
+      if (!messageEl()) return;
+      messageEl.innerHTML = text ? '<div class="message ' + kind + '">' + text + '</div>' : "";
+    }
+
+    // П. 9: безопасное соединение — без HTTPS админ-авторизацию не используем
+    // (исключение — localhost для разработки).
+    function isSecureOrigin() {
+      if (window.location.protocol === "https:") return true;
+      return window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    }
+
+    function sdkAvailable() {
+      return Boolean(SUPABASE_URL && ANON_KEY && window.supabase && window.supabase.createClient);
+    }
+
+    var clientPromise = null;
+    function getClient() {
+      if (!clientPromise) {
+        clientPromise = window.supabase.createClient(SUPABASE_URL, ANON_KEY, {
+          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" }
+        });
+      }
+      return clientPromise;
+    }
+
+    async function currentSessionUser() {
+      try {
+        var res = await getClient().auth.getSession();
+        return (res.data && res.data.session && res.data.session.user) || null;
+      } catch (error) { return null; }
+    }
+
+    // П. 4: права администратора — только серверный RPC is_admin().
+    async function checkIsAdmin() {
+      try {
+        var res = await getClient().rpc("is_admin");
+        return !res.error && res.data === true;
+      } catch (error) { return false; }
+    }
+
+    window.PalanartAdminAuth = {
+      isConfigured: sdkAvailable,
+      isSecureOrigin: isSecureOrigin,
+      getSessionUser: currentSessionUser,
+      checkIsAdmin: checkIsAdmin,
+      signInEmail: function (email, password) {
+        return getClient().auth.signInWithPassword({ email: email, password: password });
+      },
+      signInGoogle: function () {
+        var url = new URL(SUPABASE_URL);
+        return getClient().auth.signInWithOAuth({
+          provider: "google",
+          options: { redirectTo: url.origin + window.location.pathname }
+        });
+      },
+      signOut: function () { return getClient().auth.signOut(); }
+    };
+
+})();
+  </script>
   <script>window.__palanartChrome = true;</script>
   <script src="site-common.js?v=20261202b"></script>
   <script src="visual-motion.js"></script>
@@ -450,239 +526,279 @@
       });
       sync();
     })();
+    // ======================================================================
+    // Панель администратора PALANART — Supabase Auth (п. 51-60, 73-77 ТЗ)
+    // Доступ: только с HTTPS + подтверждённая сессия Supabase (e-mail/Google)
+    // + права, проверенные СЕРВЕРОМ через RPC is_admin() и RLS-политики.
+    // Локальная регистрация владельца и локальный пароль админа убраны (п. 1).
+    // ======================================================================
     function byId(id) { return document.getElementById(id); }
-    function escapeHtml(value) { return String(value || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+    function escapeHtml(value) { return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
     function statusLabel(status) {
       const map = {
-        draft: "Черновик",
-        pending: "Ожидает",
-        approved: "Одобрено",
-        rejected: "Отклонено",
-        new: "Новая",
-        replied: "Есть ответ",
-        quoted: "Предложение отправлено",
-        booked: "Забронировано",
-        done: "Завершено",
-        review: "На проверке",
-        scheduled: "Запланировано",
-        distributed: "Передано",
-        published: "Опубликовано",
-        confirmed: "Подтверждено",
-        open: "Открыто",
-        in_progress: "В работе",
-        resolved: "Решено",
-        closed: "Закрыто",
-        normal: "Обычный",
-        high: "Высокий",
-        critical: "Срочный"
+        pending: "На модерации", published: "Опубликован", hidden: "Скрыт", blocked: "Заблокирован",
+        new: "Новая", contacted: "Контакт", in_progress: "В работе", quoted: "Есть предложение",
+        replied: "Есть ответ", accepted: "Принята", declined: "Отклонена", booked: "Забронирована",
+        completed: "Завершена", done: "Завершено", cancelled: "Отменена",
+        sent: "Отправлено", viewed: "Просмотрено",
+        active: "Активен", paused: "Пауза", scheduled: "Запланирован", ended: "Завершён",
+        resolved: "Решено", closed: "Закрыт", free: "Свободен", busy: "Занят", off: "Выходной"
       };
       return map[status] || status || "Без статуса";
     }
     function releaseTypeLabel(type) {
-      const map = { single: "Сингл", ep: "EP", album: "Альбом" };
-      return map[type] || type || "релиз";
+      const map = { promo: "Промо", event: "Событие", launch: "Запуск", other: "Другое" };
+      return map[type] || type || "—";
     }
-    function showMessage(target, text, kind) { byId(target).innerHTML = text ? '<div class="message ' + kind + '">' + text + '</div>' : ""; }
+    function showMessage(target, text, kind) { byId(target).innerHTML = text ? '<div class="message ' + kind + '">' + escapeHtml(text) + '</div>' : ""; }
+    function fmtDate(value) {
+      if (!value) return "—";
+      const d = new Date(value);
+      return isNaN(d.getTime()) ? String(value).slice(0, 10) : d.toLocaleDateString("ru-RU");
+    }
+    function fmtDateTime(value) {
+      if (!value) return "—";
+      const d = new Date(value);
+      return isNaN(d.getTime()) ? String(value) : d.toLocaleString("ru-RU");
+    }
+    function budgetText(row) {
+      const min = row.budget_min, max = row.budget_max;
+      if (min == null && max == null) return "без бюджета";
+      const a = min != null ? Number(min).toLocaleString("ru-RU") : "от";
+      const b = max != null ? " до " + Number(max).toLocaleString("ru-RU") : "";
+      return a + b + " ₽";
+    }
+
+    // ---- Состояние панели (данные из рабочей базы Supabase) ----
+    const adminState = {
+      secure: true, session: null, isAdmin: false, checking: true,
+      profiles: [], leads: [], quotes: [], actions: [], settings: {}
+    };
+    const LEAD_STATUSES = ["new", "contacted", "in_progress", "quoted", "replied", "accepted", "declined", "booked", "completed", "done", "cancelled"];
+    const PROFILE_STATUSES = ["pending", "published", "hidden", "blocked"];
+
+    // ---- П. 4: права — только RPC is_admin() (сервер) через PalanartAdminAuth ----
+    async function checkAdminAccess() {
+      const auth = window.PalanartAdminAuth;
+      adminState.secure = Boolean(auth && auth.isSecureOrigin());
+      if (!adminState.secure) {
+        adminState.session = null; adminState.isAdmin = false; adminState.checking = false;
+        renderDashboard();
+        return;
+      }
+      const user = auth ? await auth.getSessionUser() : null;
+      adminState.session = user ? { userId: user.id, email: user.email } : null;
+      if (!adminState.session) {
+        adminState.isAdmin = false; adminState.checking = false;
+        renderDashboard();
+        return;
+      }
+      adminState.isAdmin = auth ? await auth.checkIsAdmin() : false;
+      adminState.checking = false;
+      renderDashboard();
+    }
+
+    // ---- Загрузка данных из рабочей базы (RLS уже отфильтрует) ----
+    async function loadAdminData() {
+      const jobs = [
+        MarketplaceStore.adminFetchProfiles().then(function (res) {
+          adminState.profiles = res.ok ? res.rows : [];
+          if (!res.ok) showMessage("admin-message", "Профили: " + (res.error || "ошибка чтения"), "error");
+        }),
+        MarketplaceStore.adminFetchLeads().then(function (res) {
+          adminState.leads = res.ok ? res.rows : [];
+          if (!res.ok) showMessage("admin-message", "Заявки: " + (res.error || "ошибка чтения"), "error");
+        }),
+        MarketplaceStore.adminFetchQuotes().then(function (res) {
+          adminState.quotes = res.ok ? res.rows : [];
+        }),
+        MarketplaceStore.adminFetchActions(50).then(function (res) {
+          adminState.actions = res.ok ? res.rows : [];
+        }),
+        MarketplaceStore.adminFetchSettings().then(function (res) {
+          adminState.settings = res.ok ? res.map : {};
+        })
+      ];
+      await Promise.all(jobs);
+    }
+
+    async function logAction(action, entity, entityId, details) {
+      try { await MarketplaceStore.adminLogAction(action, entity, entityId, details || {}); } catch (error) { /* журнал не критичен */ }
+    }
+
+    // ---- Рендер: статистика маркетплейса (п. 52) ----
     function renderStats() {
-      const stats = MarketplaceStore.getStats();
-      byId("stats-grid").innerHTML = [["Активные профили", stats.approvedProfiles], ["На модерации", stats.pendingProfiles], ["Клиенты", stats.users], ["Артисты", stats.artists], ["Партнёры", stats.partners], ["Релизы", stats.releases], ["Отчёты", stats.royaltyReports], ["Документы", stats.documents], ["Тикеты", stats.tickets], ["Выплаты", stats.payoutRequests], ["Запросы", stats.leads], ["Предложения", stats.quotes], ["Кейсы", stats.bookedDeals], ["Чаты", stats.chats]].map(function (item) {
-        return '<article class="stats-card"><h3>' + item[0] + '</h3><strong>' + item[1] + '</strong></article>';
+      const db = MarketplaceStore.getDb();
+      const published = adminState.profiles.filter(function (p) { return p.status === "published"; }).length;
+      const pending = adminState.profiles.filter(function (p) { return p.status === "pending"; }).length;
+      const vip = adminState.profiles.filter(function (p) { return p.is_vip; }).length;
+      const newLeads = adminState.leads.filter(function (l) { return l.status === "new"; }).length;
+      const activeLeads = adminState.leads.filter(function (l) { return l.status !== "done" && l.status !== "cancelled" && l.status !== "completed"; }).length;
+      const ads = (db.ads || []).filter(function (a) { return a.status === "active" || a.status === "published"; }).length;
+      const complaints = (db.complaints || []).filter(function (c) { return c.status !== "resolved" && c.status !== "closed"; }).length;
+      byId("stats-grid").innerHTML = [
+        ["Исполнители", published, "опубликовано в каталоге"],
+        ["На модерации", pending, "новые анкеты ждут проверки"],
+        ["VIP-карточки", vip, "приоритетное размещение"],
+        ["Заявки", adminState.leads.length, "всего в системе"],
+        ["Новые заявки", newLeads, "ждут ответа исполнителя"],
+        ["Активные заказы", activeLeads, "в работе и бронированиях"],
+        ["Реклама", ads, "активные размещения"],
+        ["Обращения", complaints, "жалобы и ошибки"]
+      ].map(function (item) {
+        return '<div class="stat-card"><span class="stat-label">' + escapeHtml(item[0]) + '</span><strong class="stat-value">' + item[1] + '</strong><span class="stat-note">' + escapeHtml(item[2]) + '</span></div>';
       }).join("");
     }
+
     function renderAdminExecutive() {
-      const stats = MarketplaceStore.getStats();
-      const payouts = MarketplaceStore.getDb().payoutRequests || [];
-      const releases = MarketplaceStore.getDb().releases || [];
-      const tickets = MarketplaceStore.getDb().tickets || [];
-      const pendingPayouts = payouts.filter(function (item) { return item.status === "pending"; }).length;
-      const scheduledReleases = releases.filter(function (item) { return item.status === "scheduled"; }).length;
-      const openTickets = tickets.filter(function (item) { return item.status !== "resolved" && item.status !== "closed"; }).length;
-      byId("admin-executive-grid").innerHTML = [
-        {
-          eyebrow: "Пульс платформы",
-          title: "Поток профилей и релизов контролируется из одного контура",
-          value: stats.approvedProfiles + "/" + stats.releases,
-          text: "Профили, релизы и кейсы сведены в одну рабочую панель без разрыва между контентом и операциями."
-        },
-        {
-          eyebrow: "Заявки",
-          title: "Запросы и предложения в работе",
-          value: String(stats.leads + stats.quotes),
-          text: "Команда видит входящие заявки, предложения и движение диалогов без отдельной CRM."
-        },
-        {
-          eyebrow: "Релизы",
-          title: "Запланированные релизы",
-          value: String(scheduledReleases),
-          text: "Панель показывает, сколько релизов требуют координации, материалов и следующего статуса."
-        },
-        {
-          eyebrow: "Финансы",
-          title: "Заявки на вывод ждут решения",
-          value: String(pendingPayouts),
-          text: pendingPayouts ? "Есть выплаты, которые нужно проверить и одобрить." : "Сейчас финансовая очередь чистая и не требует ручного вмешательства."
-        },
-        {
-          eyebrow: "Поддержка",
-          title: "Открытые обращения",
-          value: String(openTickets),
-          text: openTickets ? "Есть обращения, по которым важно выдерживать срок ответа и не терять документы." : "Очередь поддержки пока чистая, можно готовить шаблоны ответов и базу знаний."
-        }
-      ].map(function (item) {
+      const box = byId("admin-executive");
+      if (!box) return;
+      const db = MarketplaceStore.getDb();
+      const pendingProfiles = adminState.profiles.filter(function (p) { return p.status === "pending"; });
+      const newLeads = adminState.leads.filter(function (l) { return l.status === "new"; });
+      const pendingPosts = (db.boardPosts || []).filter(function (p) { return p.status === "pending"; });
+      const items = [];
+      if (pendingProfiles.length) items.push({ eyebrow: "Модерация", title: "Новые анкеты исполнителей", value: String(pendingProfiles.length), text: "Проверьте и опубликуйте карточки в каталог." });
+      if (newLeads.length) items.push({ eyebrow: "Заявки", title: "Ожидают первого контакта", value: String(newLeads.length), text: "Исполнители получат уведомление, следите за SLA." });
+      if (pendingPosts.length) items.push({ eyebrow: "Доска", title: "Объявления на проверке", value: String(pendingPosts.length), text: "Одобрите или скройте новые объявления." });
+      if (!items.length) items.push({ eyebrow: "Система", title: "Всё под контролем", value: "0", text: "Нет неотработанных задач модерации." });
+      box.innerHTML = items.map(function (item) {
         return '<article class="portal-summary-card"><span class="eyebrow-note">' + escapeHtml(item.eyebrow) + '</span><strong>' + escapeHtml(item.title) + '</strong><div class="portal-stat-line"><span class="muted">Сейчас</span><span class="value">' + escapeHtml(item.value) + '</span></div><p>' + escapeHtml(item.text) + '</p></article>';
       }).join("");
     }
+
     function renderAdminSystemRail() {
-      const stats = MarketplaceStore.getStats();
-      const steps = [
-        { title: "Входящие", text: "Платформа собирает профили, запросы и сервисные формы.", active: stats.users + stats.artists > 0 },
-        { title: "Модерация", text: "Контент и профили проходят ручную или автоматическую проверку.", active: stats.pendingProfiles > 0 || stats.approvedProfiles > 0 },
-        { title: "Релизы", text: "Релизы двигаются по статусам и готовятся к публикации.", active: stats.releases > 0 },
-        { title: "Финансы", text: "Отчёты, журнал начислений и заявки на вывод сходятся в финансовом блоке.", active: stats.royaltyReports > 0 || stats.payoutRequests > 0 },
-        { title: "Студия", text: "Студийные бронирования подключены к общему рабочему процессу.", active: stats.studioBookings > 0 }
+      const box = byId("admin-system-rail");
+      if (!box) return;
+      const rows = [
+        ["База данных", "Supabase · " + ((window.PalanartAuthConfig || {}).supabaseUrl || "—")],
+        ["Авторизация", adminState.session ? "Supabase · " + (adminState.session.email || "session") : "нет сессии"],
+        ["Права", adminState.isAdmin ? "is_admin() = true (RPC)" : "is_admin() = false"],
+        ["Соединение", adminState.secure ? "HTTPS — безопасно" : "не HTTPS — вход отключён"],
+        ["Тема", document.body.getAttribute("data-theme") === "light" ? "Светлая" : "Тёмная"]
       ];
-      var activeIndex = 0;
-      steps.forEach(function (step, index) { if (step.active) activeIndex = index; });
-      byId("admin-system-rail").innerHTML = steps.map(function (step, index) {
-        const state = step.active && index < activeIndex ? " is-complete" : (index === activeIndex && step.active ? " is-active" : "");
-        return '<article class="status-step' + state + '"><span class="status-index">' + (index + 1) + '</span><strong>' + escapeHtml(step.title) + '</strong><p>' + escapeHtml(step.text) + '</p></article>';
+      box.innerHTML = rows.map(function (row) {
+        return '<div class="metric-row"><span>' + escapeHtml(row[0]) + '</span><span>' + escapeHtml(row[1]) + '</span></div>';
       }).join("");
     }
+
     function renderAdminCommandCenter() {
-      const stats = MarketplaceStore.getStats();
-      const releases = MarketplaceStore.getDb().releases || [];
-      const payouts = MarketplaceStore.getDb().payoutRequests || [];
-      const reviews = MarketplaceStore.getDb().reviews || [];
-      const tickets = MarketplaceStore.getDb().tickets || [];
-      const pendingProfiles = stats.pendingProfiles || 0;
-      const scheduled = releases.filter(function (item) { return item.status === "scheduled" || item.status === "review"; }).length;
-      const pendingPayouts = payouts.filter(function (item) { return item.status === "pending"; }).length;
-      const openTickets = tickets.filter(function (item) { return item.status !== "resolved" && item.status !== "closed"; }).length;
-      const featuredGap = reviews.filter(function (item) { return item.featured; }).length;
-      byId("admin-command-center").innerHTML = [
-        {
-          title: pendingProfiles ? "Очередь модерации требует разбора" : "Модерация чистая",
-          chip: pendingProfiles ? pendingProfiles + " ждут" : "Без блокеров",
-          chipClass: pendingProfiles ? " is-hot" : " is-positive",
-          text: pendingProfiles ? "Проверьте профили, которые ждут публикации." : "Можно переключиться на продвижение витрины и настройку видимости.",
-          actionHref: "#admin-profile-ops",
-          actionLabel: "Открыть профили"
-        },
-        {
-          title: scheduled ? "Релизы активны" : "Релизы стабильны",
-          chip: scheduled ? scheduled + " в работе" : "Чисто",
-          chipClass: scheduled ? " is-focus" : " is-positive",
-          text: scheduled ? "Есть релизы на проверке или в расписании, которым нужна координация материалов." : "Когда в систему зайдут новые релизы, этот блок покажет нагрузку.",
-          actionHref: "#admin-release-ops",
-          actionLabel: "Перейти к релизам"
-        },
-        {
-          title: pendingPayouts ? "Финансы требуют внимания" : "Финансы под контролем",
-          chip: pendingPayouts ? pendingPayouts + " заявок" : "Стабильно",
-          chipClass: pendingPayouts ? " is-hot" : " is-positive",
-          text: pendingPayouts ? "Проверьте заявки на вывод и сверку с опубликованными отчётами." : "Финансовый поток сейчас не требует ручной эскалации.",
-          actionHref: "#admin-finance-ops",
-          actionLabel: "Открыть финансы"
-        },
-        {
-          title: featuredGap ? "Есть сильные отзывы для витрины" : "Пора усиливать отзывы",
-          chip: featuredGap ? featuredGap + " выделено" : "Нужна подборка",
-          chipClass: featuredGap ? " is-positive" : " is-focus",
-          text: featuredGap ? "Отзывы уже можно использовать для усиления доверия к витрине." : "После первых завершённых заказов стоит поднимать подборку и репутацию.",
-          actionHref: "#admin-commercial-ops",
-          actionLabel: "Открыть заявки"
-        },
-        {
-          title: openTickets ? "Поддержка ждёт ответа" : "Поддержка стабильна",
-          chip: openTickets ? openTickets + " открыто" : "Чисто",
-          chipClass: openTickets ? " is-hot" : " is-positive",
-          text: openTickets ? "Есть открытые обращения по документам, финансам или студии. Лучше закрывать их в общем SLA." : "Сервисный контур чистый. Можно фокусироваться на поддержке и автоматизации.",
-          actionHref: "#admin-support-ops",
-          actionLabel: "Открыть поддержку"
-        }
-      ].map(function (item) {
-        return '<article class="ops-item"><div class="ops-item-head"><strong>' + escapeHtml(item.title) + '</strong><span class="ops-chip' + item.chipClass + '">' + escapeHtml(item.chip) + '</span></div><p>' + escapeHtml(item.text) + '</p><div class="ops-actions"><a class="ops-link" href="' + escapeHtml(item.actionHref || "#") + '">' + escapeHtml(item.actionLabel || "Открыть") + '</a></div></article>';
-      }).join("");
+      const box = byId("admin-command-center");
+      if (!box) return;
+      const db = MarketplaceStore.getDb();
+      const tasks = [];
+      adminState.profiles.filter(function (p) { return p.status === "pending"; }).slice(0, 3).forEach(function (p) {
+        tasks.push({ label: "Анкета: " + (p.full_name || p.name || "без имени"), action: "Проверить", fn: "gotoProfiles()" });
+      });
+      adminState.leads.filter(function (l) { return l.status === "new"; }).slice(0, 3).forEach(function (l) {
+        tasks.push({ label: "Заявка " + fmtDate(l.event_date) + " · " + (l.city || "город не указан"), action: "Открыть", fn: "gotoLeads()" });
+      });
+      (db.boardPosts || []).filter(function (p) { return p.status === "pending"; }).slice(0, 2).forEach(function (p) {
+        tasks.push({ label: "Объявление: " + (p.title || "без названия"), action: "Модерация", fn: "gotoBoard()" });
+      });
+      box.innerHTML = tasks.length ? tasks.map(function (task) {
+        return '<div class="hero-point"><strong>' + escapeHtml(task.label) + '</strong><div class="inline-actions" style="margin-top:6px;"><button class="ghost-btn" type="button" onclick="' + task.fn + '">' + escapeHtml(task.action) + '</button></div></div>';
+      }).join("") : '<div class="empty">Неотработанных задач нет.</div>';
     }
+
     function renderAdminFocusStrip() {
-      const stats = MarketplaceStore.getStats();
-      const releases = MarketplaceStore.getDb().releases || [];
-      const payouts = MarketplaceStore.getDb().payoutRequests || [];
-      const tickets = MarketplaceStore.getDb().tickets || [];
-      const cards = [
-        {
-          state: stats.pendingProfiles ? "is-hot" : "is-positive",
-          title: stats.pendingProfiles ? "Модерация требует внимания" : "Модерация стабильна",
-          text: stats.pendingProfiles ? "Есть карточки, которые ждут публикации или ручного решения." : "Профильный контур стабилен и не требует срочной ручной обработки."
-        },
-        {
-          state: releases.filter(function (item) { return item.status === "review" || item.status === "scheduled"; }).length ? "is-focus" : "is-positive",
-          title: "Релизы",
-          text: releases.length ? "Релизы уже в работе. Дальше важна скорость перевода к публикации." : "Когда релизы пойдут в систему, этот блок покажет основную нагрузку."
-        },
-        {
-          state: payouts.filter(function (item) { return item.status === "pending"; }).length ? "is-hot" : "is-positive",
-          title: "Финансовый риск",
-          text: payouts.filter(function (item) { return item.status === "pending"; }).length ? "Есть ожидающие выплаты. Их лучше держать в одном сроке с публикацией отчётов." : "Финансовая очередь сейчас чистая, можно усиливать правила платформы и рост витрины."
-        },
-        {
-          state: tickets.filter(function (item) { return item.status !== "resolved" && item.status !== "closed"; }).length ? "is-focus" : "is-positive",
-          title: "Поддержка",
-          text: tickets.filter(function (item) { return item.status !== "resolved" && item.status !== "closed"; }).length ? "Открытые обращения уже требуют ответственного и понятного срока реакции." : "Поддержка спокойная. Можно готовить шаблоны ответов и базу знаний."
-        }
-      ];
-      byId("admin-focus-strip").innerHTML = cards.map(function (card) {
-        return '<article class="signal-card ' + card.state + '"><strong>' + escapeHtml(card.title) + '</strong><p>' + escapeHtml(card.text) + '</p></article>';
-      }).join("");
+      const box = byId("admin-focus-strip");
+      if (!box) return;
+      const pending = adminState.profiles.filter(function (p) { return p.status === "pending"; }).length;
+      const newLeads = adminState.leads.filter(function (l) { return l.status === "new"; }).length;
+      box.innerHTML = '<div class="summary-pill">Анкет на модерации: ' + pending + '</div><div class="summary-pill">Новых заявок: ' + newLeads + '</div><div class="summary-pill">VIP: ' + adminState.profiles.filter(function (p) { return p.is_vip; }).length + '</div>';
     }
+
     function renderAdminActivityFeed() {
-      const items = [];
-      const profile = (MarketplaceStore.getDb().profiles || [])[0];
-      const release = (MarketplaceStore.getDb().releases || [])[0];
-      const payout = (MarketplaceStore.getDb().payoutRequests || [])[0];
-      const lead = (MarketplaceStore.getDb().leads || [])[0];
-      const booking = (MarketplaceStore.getDb().studioBookings || [])[0];
-      const ticket = (MarketplaceStore.getDb().tickets || [])[0];
-      if (profile) items.push({ title: "Сигнал профиля", meta: statusLabel(profile.status), text: profile.name + " · " + (profile.city || "город не указан") });
-      if (lead) items.push({ title: "Новая заявка", meta: statusLabel(lead.status), text: (lead.customerName || "Клиент") + " оставил новый запрос." });
-      if (release) items.push({ title: "Движение релиза", meta: statusLabel(release.status), text: release.title + (release.releaseDate ? " · " + release.releaseDate : "") });
-      if (payout) items.push({ title: "Заявка на вывод", meta: statusLabel(payout.status), text: "Запрос на " + Number(payout.amount || 0).toLocaleString("ru-RU") + " " + payout.currency + "." });
-      if (booking) items.push({ title: "Студийная бронь", meta: statusLabel(booking.status), text: (booking.customerName || "Клиент") + " · " + (booking.date || "дата не указана") });
-      if (ticket) items.push({ title: "Обращение в поддержку", meta: statusLabel(ticket.status), text: ticket.subject + " · " + statusLabel(ticket.priority) });
-      byId("admin-activity-feed").innerHTML = items.length ? items.slice(0, 5).map(function (item) {
-        return '<article class="activity-item"><div class="activity-meta"><strong>' + escapeHtml(item.title) + '</strong><span class="ops-chip">' + escapeHtml(item.meta || "Обновление") + '</span></div><p>' + escapeHtml(item.text) + '</p></article>';
-      }).join("") : '<div class="empty">Когда профили, релизы и финансы начнут двигаться, здесь появится лента активности платформы.</div>';
+      const box = byId("admin-activity-feed");
+      if (!box) return;
+      const db = MarketplaceStore.getDb();
+      const events = [];
+      adminState.leads.slice(0, 5).forEach(function (l) {
+        events.push({ at: l.created_at, text: "Заявка: " + (l.contact_name || "заказчик") + " · " + (l.city || "—") + " · " + statusLabel(l.status) });
+      });
+      adminState.profiles.slice(0, 5).forEach(function (p) {
+        events.push({ at: p.created_at, text: "Анкета: " + (p.full_name || p.name || "—") + " · " + statusLabel(p.status) });
+      });
+      (db.complaints || []).slice(0, 3).forEach(function (c) {
+        events.push({ at: c.createdAt, text: "Обращение: " + (c.type || "жалоба") + " · " + (c.status || "") });
+      });
+      events.sort(function (a, b) { return String(b.at || "").localeCompare(String(a.at || "")); });
+      box.innerHTML = events.length ? events.slice(0, 8).map(function (event) {
+        return '<div class="hero-point"><strong>' + escapeHtml(event.text) + '</strong><div class="muted">' + fmtDateTime(event.at) + '</div></div>';
+      }).join("") : '<div class="empty">Активность появится после первых действий.</div>';
     }
+
+    // ---- П. 7: настройки из рабочей базы (palanart_settings) ----
     function renderSettings() {
-      const settings = MarketplaceStore.getSettings();
       const form = byId("settings-form");
-      form.moderationMode.value = settings.moderationMode || "manual";
-      form.defaultDepositPercent.value = settings.defaultDepositPercent || 30;
-      form.leadResponseHours.value = settings.leadResponseHours || 2;
-      form.commissionsEnabled.value = String(Boolean(settings.commissionsEnabled));
+      if (!form) return;
+      const moderation = (adminState.settings.moderation && adminState.settings.moderation.value) || "manual";
+      const deposit = adminState.settings.deposit_default ? Number(adminState.settings.deposit_default.value) : 30;
+      const sla = adminState.settings.sla_response_hours ? Number(adminState.settings.sla_response_hours.value) : 2;
+      const commissions = adminState.settings.commissions_enabled ? Boolean(adminState.settings.commissions_enabled.value) : false;
+      form.querySelector('[name="moderationMode"]').value = moderation;
+      form.querySelector('[name="defaultDepositPercent"]').value = deposit;
+      form.querySelector('[name="leadResponseHours"]').value = sla;
+      const commissionsField = form.querySelector('[name="commissionsEnabled"]');
+      if (commissionsField) commissionsField.checked = commissions;
       renderAuthStatus();
     }
+
     function renderDictionaries() {
-      const dict = MarketplaceStore.getDictionaries();
-      byId("dictionaries-box").innerHTML = '<div class="detail-box"><strong>Категории</strong><div class="skills" style="margin-top:12px;">' + dict.categories.map(function (item) { return '<span class="skill">' + escapeHtml(item.label) + '</span>'; }).join("") + '</div></div><div class="detail-box"><strong>Тарифы</strong><div class="detail-stack" style="margin-top:12px;">' + dict.plans.map(function (item) { return '<div>' + escapeHtml(item.label) + ' · лимит категорий ' + item.categoriesLimit + ' · выделенных отзывов ' + item.featuredReviews + '</div>'; }).join("") + '</div></div>';
+      const cities = MarketplaceStore.getCities();
+      byId("admin-cities-list").innerHTML = cities.map(function (city) {
+        return '<span class="tag-chip">' + escapeHtml(city) + ' <button type="button" class="tag-remove" onclick="removeCityByName(\'' + escapeHtml(city).replace(/'/g, "\\'") + '\')" aria-label="Удалить город">×</button></span>';
+      }).join("");
+      const categories = MarketplaceStore.getDictionaries().categories || [];
+      byId("admin-categories-list").innerHTML = categories.map(function (category) {
+        return '<div class="table-row"><div><strong>' + escapeHtml(category.label) + '</strong><div class="muted">' + escapeHtml(category.id) + ' · ' + escapeHtml(category.group || "") + '</div></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="removeCategoryById(\'' + escapeHtml(category.id) + '\')">Удалить</button></div></div>';
+      }).join("");
     }
+
+    // ---- П. 7: профили из рабочей базы (palanart_profiles) ----
     function renderProfiles() {
-      const profiles = MarketplaceStore.getDb().profiles;
-      byId("profiles-list").innerHTML = profiles.length ? profiles.map(function (profile) {
-        return '<div class="table-row"><div><strong>' + escapeHtml(profile.name) + '</strong><div class="muted">' + escapeHtml(profile.city) + ' · ' + escapeHtml(profile.categories.map(MarketplaceStore.categoryLabel).join(", ")) + '</div></div><div>' + escapeHtml(profile.planId) + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(profile.status)) + '</span></div><div>' + (profile.hidden ? 'Скрыт' : (profile.featured ? 'Витрина' : 'Публичный')) + '</div><div class="inline-actions"><button class="primary-btn" type="button" onclick="approveProfile(\'' + profile.id + '\')">Одобрить</button><button class="ghost-btn" type="button" onclick="toggleFeatured(\'' + profile.id + '\')">В витрину</button><button class="ghost-btn" type="button" onclick="toggleHidden(\'' + profile.id + '\')">' + (profile.hidden ? 'Показать' : 'Скрыть') + '</button></div></div>';
-      }).join("") : '<div class="empty">Профилей пока нет.</div>';
+      const rows = adminState.profiles;
+      byId("profiles-list").innerHTML = rows.length ? rows.map(function (profile) {
+        const name = profile.full_name || profile.name || "Без имени";
+        const city = profile.city || "—";
+        const category = profile.category || "—";
+        const price = profile.price_min != null ? Number(profile.price_min).toLocaleString("ru-RU") + (profile.price_max != null ? "–" + Number(profile.price_max).toLocaleString("ru-RU") : "") + " ₽" : "цена не указана";
+        const vipBadge = profile.is_vip ? ' <span class="badge gold">VIP</span>' : "";
+        const featuredBadge = profile.featured ? ' <span class="badge accent">Продвижение</span>' : "";
+        const rating = profile.rating ? Number(profile.rating).toFixed(1) + " (" + (profile.reviews_count || 0) + ")" : "—";
+        const statusOptions = PROFILE_STATUSES.map(function (s) {
+          return '<option value="' + s + '"' + (profile.status === s ? " selected" : "") + '>' + statusLabel(s) + '</option>';
+        }).join("");
+        return '<div class="table-row"><div><strong>' + escapeHtml(name) + vipBadge + featuredBadge + '</strong><div class="muted">' + escapeHtml(city) + ' · ' + escapeHtml(category) + ' · рейтинг ' + escapeHtml(rating) + '</div><div class="muted">' + escapeHtml(profile.email || "") + ' · ' + escapeHtml(profile.phone || "") + '</div></div><div>' + escapeHtml(price) + '</div><div><select onchange="setProfileStatus(\'' + profile.id + '\', this.value)">' + statusOptions + '</select></div><div class="inline-actions">' +
+          (profile.status !== "published" ? '<button class="primary-btn" type="button" onclick="approveProfile(\'' + profile.id + '\')">Одобрить</button>' : '') +
+          '<button class="ghost-btn" type="button" onclick="toggleProfileVip(\'' + profile.id + '\')">' + (profile.is_vip ? "Снять VIP" : "VIP") + '</button>' +
+          '<button class="ghost-btn" type="button" onclick="toggleProfileFeatured(\'' + profile.id + '\')">' + (profile.featured ? "Убрать продвижение" : "Продвинуть") + '</button>' +
+          '</div></div>';
+      }).join("") : '<div class="empty">В рабочей базе пока нет анкет. Новые анкеты появятся здесь после регистрации исполнителей.</div>';
     }
+
+    // ---- П. 7: заявки и котировки из рабочей базы ----
     function renderLeadsAndQuotes() {
-      const leads = MarketplaceStore.getDb().leads;
-      const quotes = MarketplaceStore.getDb().quotes;
+      const leads = adminState.leads;
+      const profileName = function (id) {
+        const p = adminState.profiles.find(function (x) { return x.id === id; });
+        return p ? (p.full_name || p.name || "Исполнитель") : "Исполнитель";
+      };
       byId("leads-list").innerHTML = leads.length ? leads.map(function (lead) {
-        return '<div class="table-row"><div><strong>' + escapeHtml(lead.customerName) + '</strong><div class="muted">' + escapeHtml(lead.profileName || "Без профиля") + '</div></div><div>' + escapeHtml(lead.eventDate || "") + '</div><div>' + (lead.budget ? Number(lead.budget).toLocaleString("ru-RU") + ' ₽' : 'без бюджета') + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(lead.status)) + '</span></div><div></div></div>';
-      }).join("") : '<div class="empty">Пока нет входящих запросов.</div>';
+        const statusOptions = LEAD_STATUSES.map(function (s) {
+          return '<option value="' + s + '"' + (lead.status === s ? " selected" : "") + '>' + statusLabel(s) + '</option>';
+        }).join("");
+        return '<div class="table-row"><div><strong>' + escapeHtml(lead.contact_name || "Заказчик") + '</strong><div class="muted">' + escapeHtml(profileName(lead.profile_id)) + ' · ' + escapeHtml(lead.contact_phone || "") + ' · ' + escapeHtml(lead.contact_email || "") + '</div><div class="muted">' + escapeHtml(lead.description || "").slice(0, 90) + '</div></div><div>' + fmtDate(lead.event_date) + ' · ' + escapeHtml(lead.city || "—") + '</div><div>' + budgetText(lead) + '</div><div><select onchange="setLeadStatus(\'' + lead.id + '\', this.value)">' + statusOptions + '</select></div><div></div></div>';
+      }).join("") : '<div class="empty">В рабочей базе пока нет заявок.</div>';
+      const quotes = adminState.quotes;
       byId("quotes-list").innerHTML = quotes.length ? quotes.map(function (quote) {
-        return '<div class="table-row"><div><strong>' + escapeHtml(quote.packageName || "Предложение") + '</strong><div class="muted">' + escapeHtml((MarketplaceStore.getLeadById(quote.leadId) || {}).customerName || "") + '</div></div><div>' + Number(quote.amount || 0).toLocaleString("ru-RU") + ' ₽</div><div>' + quote.depositPercent + '%</div><div><span class="badge accent">' + escapeHtml(statusLabel(quote.status)) + '</span></div><div></div></div>';
+        const lead = adminState.leads.find(function (l) { return l.id === quote.lead_id; });
+        return '<div class="table-row"><div><strong>' + escapeHtml(quote.package_name || "Предложение") + '</strong><div class="muted">' + escapeHtml(lead ? (lead.contact_name || "Заказчик") : "Заявка") + '</div></div><div>' + Number(quote.amount || 0).toLocaleString("ru-RU") + ' ₽</div><div>' + (quote.deposit_percent != null ? quote.deposit_percent + "%" : "—") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(quote.status)) + '</span></div><div></div></div>';
       }).join("") : '<div class="empty">Пока нет предложений.</div>';
       renderBoardModeration();
     }
+
     function renderBoardModeration() {
       const box = byId("admin-board-list");
       if (!box) return;
@@ -704,6 +820,7 @@
           '</div></div>';
       }).join("") : '<div class="empty">На доске объявлений пока пусто.</div>';
     }
+
     function renderReviews() {
       const reviews = MarketplaceStore.getDb().reviews;
       byId("reviews-list").innerHTML = reviews.length ? reviews.map(function (review) {
@@ -711,26 +828,32 @@
         return '<div class="table-row"><div><strong>' + escapeHtml(review.authorName) + '</strong><div class="muted">' + escapeHtml(profile ? profile.name : "Исполнитель") + '</div></div><div>' + review.rating + ' / 5</div><div>' + escapeHtml(review.text.slice(0, 70)) + '</div><div>' + (review.featured ? 'Выделен' : 'Обычный') + '</div><div><button class="ghost-btn" type="button" onclick="toggleReviewFeature(\'' + review.id + '\')">Переключить</button></div></div>';
       }).join("") : '<div class="empty">Пока нет отзывов.</div>';
     }
+
     function renderChats() {
       const deals = MarketplaceStore.getDb().deals;
       byId("chats-list").innerHTML = deals.length ? deals.map(function (deal) {
         return '<div class="table-row"><div><strong>' + escapeHtml(deal.profileName) + '</strong><div class="muted">' + escapeHtml(deal.clientName) + '</div></div><div>' + (deal.agreedAmount ? Number(deal.agreedAmount).toLocaleString("ru-RU") + ' ₽' : 'без суммы') + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(deal.status)) + '</span></div><div>Чат доступен</div><div><button class="primary-btn" type="button" onclick="openAdminChat(\'' + deal.id + '\')">Открыть</button></div></div>';
       }).join("") : '<div class="empty">Кейсов и чатов пока нет.</div>';
     }
+
     function renderReleaseOps() {
       const releases = MarketplaceStore.getDb().releases;
       byId("releases-list").innerHTML = releases.length ? releases.map(function (release) {
         const artist = MarketplaceStore.getDb().artists.find(function (item) { return item.id === release.artistId; });
         const partner = MarketplaceStore.getDb().partners.find(function (item) { return item.id === release.partnerId; });
-        return '<div class="table-row"><div><strong>' + escapeHtml(release.title) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : (partner ? partner.companyName : "Без владельца")) + '</div></div><div>' + escapeHtml(releaseTypeLabel(release.type)) + '</div><div>' + escapeHtml(release.releaseDate || "Без даты") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(release.status)) + '</span></div><div><button class="ghost-btn" type="button" onclick="advanceAdminReleaseStatus(\'' + release.id + '\')">След. статус</button></div></div>';
+        return '<div class="table-row"><div><strong>' + escapeHtml(release.title) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : (partner ? partner.companyName : "Без владельца")) + '</div></div><div>' + escapeHtml(releaseTypeLabel(release.type)) + '</div><div>' + escapeHtml(release.releaseDate || "Без даты") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(release.status)) + '</span></div><div><button class="ghost-btn" type="button" onclick="advanceAdminReleaseStatus(\'' + release.id + '\')">Дальше</button></div></div>';
       }).join("") : '<div class="empty">Релизов пока нет.</div>';
     }
+
     function renderAdminReleaseTimeline() {
-      const releases = (MarketplaceStore.getDb().releases || []).slice(0, 5);
-      byId("admin-release-timeline").innerHTML = releases.length ? releases.map(function (release) {
-        return '<article class="timeline-item"><div class="timeline-item-head"><div><span class="timeline-meta">' + escapeHtml(releaseTypeLabel(release.type)) + '</span><strong>' + escapeHtml(release.title) + '</strong></div><span class="summary-pill">' + escapeHtml(statusLabel(release.status)) + '</span></div><p>' + escapeHtml(release.description || "Релиз пока без расширенного комментария. Здесь удобно отслеживать готовность материалов и следующий статус.") + '</p><div class="timeline-pills"><span class="timeline-pill">Дата: ' + escapeHtml(release.releaseDate || "не указана") + '</span><span class="timeline-pill">Жанр: ' + escapeHtml(release.genre || "—") + '</span><span class="timeline-pill">Треков: ' + escapeHtml(String(release.trackCount || 1)) + '</span></div></article>';
-      }).join("") : '<div class="empty">Таймлайн релизов появится после первых релизов в системе.</div>';
+      const box = byId("admin-release-timeline");
+      if (!box) return;
+      const releases = MarketplaceStore.getDb().releases;
+      box.innerHTML = releases.length ? releases.map(function (release) {
+        return '<div class="hero-point"><strong>' + escapeHtml(release.title) + '</strong><div class="muted">' + escapeHtml(release.releaseDate || "Без даты") + ' · ' + escapeHtml(statusLabel(release.status)) + '</div></div>';
+      }).join("") : '<div class="empty">Лента пуста.</div>';
     }
+
     function renderRoyaltyOps() {
       const artists = MarketplaceStore.getDb().artists;
       byId("royalty-artist-select").innerHTML = artists.length ? artists.map(function (artist) {
@@ -739,7 +862,7 @@
       const reports = MarketplaceStore.getDb().royaltyReports;
       byId("royalty-list").innerHTML = reports.length ? reports.map(function (report) {
         const artist = MarketplaceStore.getDb().artists.find(function (item) { return item.id === report.artistId; });
-        return '<div class="table-row"><div><strong>' + escapeHtml(report.periodLabel) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : "Артист") + '</div></div><div>' + Number(report.grossAmount || 0).toLocaleString("ru-RU") + '</div><div>' + Number(report.netAmount || 0).toLocaleString("ru-RU") + ' ' + escapeHtml(report.currency) + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(report.status)) + '</span></div><div></div></div>';
+        return '<div class="table-row"><div><strong>' + escapeHtml(report.periodLabel) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : "Артист") + '</div></div><div>' + Number(report.grossAmount || 0).toLocaleString("ru-RU") + '</div><div>' + Number(report.netAmount || 0).toLocaleString("ru-RU") + ' ' + escapeHtml(report.currency) + '</div><span class="badge gold">' + escapeHtml(statusLabel(report.status)) + '</span><div></div></div>';
       }).join("") : '<div class="empty">Отчётов пока нет.</div>';
       const payouts = MarketplaceStore.getDb().payoutRequests;
       byId("payouts-list").innerHTML = payouts.length ? payouts.map(function (request) {
@@ -748,6 +871,7 @@
         return '<div class="table-row"><div><strong>' + Number(request.amount || 0).toLocaleString("ru-RU") + ' ' + escapeHtml(request.currency) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : (partner ? partner.companyName : "Владелец")) + '</div></div><div><span class="badge accent">' + escapeHtml(statusLabel(request.status)) + '</span></div><div>' + escapeHtml(request.note || "Без комментария") + '</div><div><button class="ghost-btn" type="button" onclick="setPayoutStatus(\'' + request.id + '\', \'approved\')">Одобрить</button></div><div><button class="ghost-btn" type="button" onclick="setPayoutStatus(\'' + request.id + '\', \'rejected\')">Отклонить</button></div></div>';
       }).join("") : '<div class="empty">Запросов на вывод пока нет.</div>';
     }
+
     function renderAdminFinanceWidgets() {
       const reports = MarketplaceStore.getDb().royaltyReports || [];
       const payouts = MarketplaceStore.getDb().payoutRequests || [];
@@ -776,6 +900,7 @@
         return '<article class="finance-widget"><span class="eyebrow-note">' + escapeHtml(item.eyebrow) + '</span><strong>' + escapeHtml(item.title) + '</strong><div class="portal-stat-line"><span class="muted">Сейчас</span><span class="value">' + escapeHtml(String(item.value)) + '</span></div><div class="finance-meter"><span style="width:' + item.meter + '%;"></span></div><div class="section-stack">' + item.rows.map(function (row) { return '<div class="metric-row"><span>' + escapeHtml(String(row[0])) + '</span><span>' + escapeHtml(String(row[1])) + '</span></div>'; }).join("") + '</div></article>';
       }).join("");
     }
+
     function renderStudioOps() {
       const bookings = MarketplaceStore.getDb().studioBookings;
       byId("studio-bookings-list").innerHTML = bookings.length ? bookings.map(function (booking) {
@@ -783,30 +908,31 @@
         return '<div class="table-row"><div><strong>' + escapeHtml(service ? service.name : "Услуга") + '</strong><div class="muted">' + escapeHtml(booking.customerName || "") + '</div></div><div>' + escapeHtml(booking.date || "Без даты") + ' ' + escapeHtml(booking.time || "") + '</div><div>' + escapeHtml(booking.duration || "—") + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(booking.status)) + '</span></div><div><button class="ghost-btn" type="button" onclick="setStudioStatus(\'' + booking.id + '\', \'confirmed\')">Подтвердить</button></div></div>';
       }).join("") : '<div class="empty">Студийных бронирований пока нет.</div>';
     }
+
     function renderAdminSupportDesk() {
       const documents = (MarketplaceStore.getDb().documents || []).slice().sort(function (a, b) {
         return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
       });
       byId("admin-documents-list").innerHTML = documents.length ? documents.map(function (document) {
-        const ownerLabel = document.ownerType === "artist" ? "Исполнитель" : (document.ownerType === "partner" ? "Партнёр" : "Общий");
-        const action = document.url ? '<a class="ops-link" href="' + escapeHtml(document.url) + '" target="_blank" rel="noopener">Открыть</a>' : '<span class="muted">Без файла</span>';
-        return '<div class="table-row"><div><strong>' + escapeHtml(document.title) + '</strong><div class="muted">' + escapeHtml(ownerLabel) + ' · ' + escapeHtml(document.kind || "документ") + '</div></div><div>' + escapeHtml(document.summary || "Без описания") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(document.status || "published")) + '</span></div><div>' + action + '</div></div>';
-      }).join("") : '<div class="empty">Документы появятся после первых отчётов и заявок на вывод.</div>';
-
-      const tickets = (MarketplaceStore.getDb().tickets || []).slice().sort(function (a, b) {
-        return String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || ""));
-      });
-      byId("admin-tickets-list").innerHTML = tickets.length ? tickets.map(function (ticket) {
-        const ownerLabel = ticket.ownerType === "artist" ? "Исполнитель" : "Партнёр";
-        return '<div class="table-row"><div><strong>' + escapeHtml(ticket.subject) + '</strong><div class="muted">' + escapeHtml(ownerLabel) + ' · ' + escapeHtml(ticket.category || "общий") + ' · ' + escapeHtml(statusLabel(ticket.priority || "normal")) + '</div></div><div>' + escapeHtml(ticket.message || "Без комментария") + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(ticket.status || "open")) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setTicketStatus(\'' + ticket.id + '\', \'in_progress\')">В работу</button><button class="ghost-btn" type="button" onclick="setTicketStatus(\'' + ticket.id + '\', \'resolved\')">Решён</button><button class="ghost-btn" type="button" onclick="setTicketStatus(\'' + ticket.id + '\', \'closed\')">Закрыть</button></div></div>';
-      }).join("") : '<div class="empty">Открытых тикетов пока нет.</div>';
+        const ownerLabel = document.ownerType === "artist" ? "Исполнитель" : "Заказчик";
+        return '<div class="table-row"><div><strong>' + escapeHtml(document.title || "Документ") + '</strong><div class="muted">' + escapeHtml(ownerLabel) + ' · ' + (document.createdAt || "").slice(0, 10) + '</div></div><div>' + escapeHtml(document.kind || "—") + '</div><div>' + escapeHtml(document.status || "—") + '</div><div></div><div></div></div>';
+      }).join("") : '<div class="empty">Документов пока нет.</div>';
     }
-    // ==================== РЕКЛАМА / ЖАЛОБЫ / СЛОВАРИ / ПОЛЬЗОВАТЕЛИ ====================
+
+    function renderComplaintsOps() {
+      const complaints = (MarketplaceStore.getDb().complaints || []).slice().sort(function (a, b) {
+        return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+      });
+      const statusMap = { new: "Новое", in_progress: "В работе", resolved: "Решено", closed: "Закрыто" };
+      const typeLabel = { error: "Ошибка", complaint: "Жалоба", suggestion: "Предложение", other: "Другое" };
+      byId("admin-complaints-list").innerHTML = complaints.length ? complaints.map(function (item) {
+        return '<div class="table-row"><div><strong>' + escapeHtml(typeLabel[item.type] || item.type || "Обращение") + '</strong><div class="muted">' + (item.createdAt || "").slice(0, 16).replace("T", " ") + (item.contact ? ' · ' + escapeHtml(item.contact) : "") + '</div></div><div class="muted">' + escapeHtml(item.text.slice(0, 120)) + (item.text.length > 120 ? "…" : "") + '</div><div><span class="badge gold">' + (statusMap[item.status] || item.status) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'in_progress\')">В работу</button><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'resolved\')">Решено</button><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'closed\')">Закрыть</button></div></div>';
+      }).join("") : '<div class="empty">Обращений пока нет.</div>';
+    }
 
     function adStatusLabel(status) {
       return { active: "Активно", paused: "Пауза", ended: "Завершено" }[status] || status;
     }
-
     function renderAdsOps() {
       const ads = MarketplaceStore.getAds();
       byId("admin-ads-list").innerHTML = ads.length ? ads.map(function (ad) {
@@ -815,38 +941,20 @@
         return '<div class="table-row"><div><strong>' + escapeHtml(ad.title) + '</strong><div class="muted">' + escapeHtml(slotLabel) + ' · ' + escapeHtml(period) + (ad.city ? ' · ' + escapeHtml(ad.city) : "") + '</div></div><div class="muted">Просмотры: ' + Number(ad.views || 0) + ' · Переходы: ' + Number(ad.clicks || 0) + '</div><div><span class="badge accent">' + escapeHtml(adStatusLabel(ad.status)) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setAdStatus(\'' + ad.id + '\', \'' + (ad.status === "active" ? "paused" : "active") + '\')">' + (ad.status === "active" ? "Пауза" : "Включить") + '</button><button class="ghost-btn" type="button" onclick="deleteAdById(\'' + ad.id + '\')">Удалить</button></div></div>';
       }).join("") : '<div class="empty">Рекламных объявлений пока нет. Создайте первое — оно появится в выбранном слоте.</div>';
     }
+    window.setAdStatus = function (id, status) { MarketplaceStore.updateAd(id, { status: status }); logAction("ad.status", "ad", id, { status: status }); refreshAdminData(); };
+    window.deleteAdById = function (id) { if (window.confirm("Удалить объявление?")) { MarketplaceStore.deleteAd(id); logAction("ad.delete", "ad", id, {}); refreshAdminData(); } };
 
-    window.setAdStatus = function (id, status) { MarketplaceStore.updateAd(id, { status: status }); renderDashboard(); };
-    window.deleteAdById = function (id) { if (window.confirm("Удалить объявление?")) { MarketplaceStore.deleteAd(id); renderDashboard(); } };
-
-    function renderComplaintsOps() {
-      const complaints = MarketplaceStore.getComplaints();
-      byId("admin-complaints-list").innerHTML = complaints.length ? complaints.map(function (item) {
-        const typeLabel = { error: "Ошибка", complaint: "Жалоба", suggestion: "Предложение", other: "Другое" }[item.type] || item.type;
-        const statusMap = { new: "Новое", in_progress: "В работе", resolved: "Решено", closed: "Закрыто" };
-        return '<div class="table-row"><div><strong>' + escapeHtml(item.subject) + '</strong><div class="muted">' + escapeHtml(typeLabel) + ' · ' + new Date(item.createdAt).toLocaleDateString("ru-RU") + (item.contact ? ' · ' + escapeHtml(item.contact) : "") + '</div></div><div class="muted">' + escapeHtml(item.text.slice(0, 120)) + (item.text.length > 120 ? "…" : "") + '</div><div><span class="badge gold">' + (statusMap[item.status] || item.status) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'in_progress\')">В работу</button><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'resolved\')">Решено</button><button class="ghost-btn" type="button" onclick="setComplaintStatus(\'' + item.id + '\', \'closed\')">Закрыть</button></div></div>';
-      }).join("") : '<div class="empty">Обращений пока нет.</div>';
+    // ---- П. 7: журнал административных действий (palanart_admin_actions) ----
+    function renderAdminActionsOps() {
+      const actions = adminState.actions;
+      byId("admin-actions-list").innerHTML = actions.length ? actions.map(function (item) {
+        const details = Object.keys(item.details || {}).map(function (key) {
+          const value = item.details[key];
+          return escapeHtml(key) + ": " + escapeHtml(typeof value === "object" ? JSON.stringify(value) : String(value)).slice(0, 60);
+        }).join(", ");
+        return '<div class="table-row"><div><strong>' + escapeHtml(item.action) + '</strong><div class="muted">' + escapeHtml(item.entity || "") + ' · ' + fmtDateTime(item.created_at) + '</div></div><div class="muted">' + details + '</div></div>';
+      }).join("") : '<div class="empty">Журнал пуст — действия появятся после первого изменения.</div>';
     }
-
-    window.setComplaintStatus = function (id, status) {
-      const reply = status === "resolved" ? (window.prompt("Ответ заявителю (необязательно):") || "") : undefined;
-      MarketplaceStore.updateComplaintStatus(id, status, reply);
-      renderDashboard();
-    };
-
-    function renderDictOps() {
-      const cities = MarketplaceStore.getCities();
-      byId("admin-cities-list").innerHTML = cities.map(function (city) {
-        return '<span class="tag-chip">' + escapeHtml(city) + ' <button type="button" class="tag-remove" onclick="removeCityByName(\'' + escapeHtml(city).replace(/'/g, "\\'") + '\')" aria-label="Удалить город">×</button></span>';
-      }).join("");
-      const categories = MarketplaceStore.getDictionaries().categories || [];
-      byId("admin-categories-list").innerHTML = categories.map(function (category) {
-        return '<div class="table-row"><div><strong>' + escapeHtml(category.label) + '</strong><div class="muted">' + escapeHtml(category.id) + ' · ' + escapeHtml(category.group || "") + '</div></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="removeCategoryById(\'' + escapeHtml(category.id) + '\')">Удалить</button></div></div>';
-      }).join("");
-    }
-
-    window.removeCityByName = function (city) { MarketplaceStore.removeCity(city); renderDashboard(); };
-    window.removeCategoryById = function (id) { if (window.confirm("Удалить категорию? Существующие карточки сохранятся.")) { MarketplaceStore.removeCategory(id); renderDashboard(); } };
 
     function renderUsersOps() {
       const db = MarketplaceStore.getDb();
@@ -859,36 +967,103 @@
       }).join("") : '<div class="empty">Аккаунтов пока нет.</div>';
     }
 
-    window.toggleAccountBlocked = function (type, id) {
-      const db = MarketplaceStore.getDb();
-      const key = type === "artist" ? "artists" : "users";
-      const account = (db[key] || []).find(function (item) { return item.id === id; });
-      MarketplaceStore.setAccountBlocked(type, id, !account.blocked);
-      renderDashboard();
+    // ---- Обработчики: профили (рабочая база) ----
+    window.approveProfile = function (profileId) {
+      MarketplaceStore.adminUpdateProfile(profileId, { status: "published" }).then(function (res) {
+        if (!res.ok) return showMessage("admin-message", "Профиль: " + (res.error || "ошибка"), "error");
+        logAction("profile.approve", "profile", profileId, { status: "published" });
+        showMessage("admin-message", "Профиль одобрен и опубликован.", "success");
+        refreshAdminData();
+      });
+    };
+    window.setProfileStatus = function (profileId, status) {
+      MarketplaceStore.adminUpdateProfile(profileId, { status: status }).then(function (res) {
+        if (!res.ok) return showMessage("admin-message", "Статус профиля: " + (res.error || "ошибка"), "error");
+        logAction("profile.status", "profile", profileId, { status: status });
+        showMessage("admin-message", "Статус профиля обновлён: " + statusLabel(status) + ".", "success");
+        refreshAdminData();
+      });
+    };
+    window.toggleProfileVip = function (profileId) {
+      const profile = adminState.profiles.find(function (p) { return p.id === profileId; });
+      if (!profile) return;
+      const next = !profile.is_vip;
+      const patch = { is_vip: next };
+      if (next) patch.vip_until = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+      else patch.vip_until = null;
+      MarketplaceStore.adminUpdateProfile(profileId, patch).then(function (res) {
+        if (!res.ok) return showMessage("admin-message", "VIP: " + (res.error || "ошибка"), "error");
+        logAction("profile.vip", "profile", profileId, { is_vip: next });
+        showMessage("admin-message", next ? "VIP-размещение включено." : "VIP-размещение снято.", "success");
+        refreshAdminData();
+      });
+    };
+    window.toggleProfileFeatured = function (profileId) {
+      const profile = adminState.profiles.find(function (p) { return p.id === profileId; });
+      if (!profile) return;
+      const next = !profile.featured;
+      MarketplaceStore.adminUpdateProfile(profileId, { featured: next }).then(function (res) {
+        if (!res.ok) return showMessage("admin-message", "Продвижение: " + (res.error || "ошибка"), "error");
+        logAction("profile.featured", "profile", profileId, { featured: next });
+        showMessage("admin-message", next ? "Карточка продвинута." : "Продвижение снято.", "success");
+        refreshAdminData();
+      });
     };
 
-    function renderAdminActionsOps() {
-      const actions = MarketplaceStore.getAdminActions().slice(0, 30);
-      byId("admin-actions-list").innerHTML = actions.length ? actions.map(function (item) {
-        const details = Object.keys(item.details || {}).map(function (key) {
-          const value = item.details[key];
-          return escapeHtml(key) + ": " + escapeHtml(typeof value === "object" ? JSON.stringify(value) : String(value)).slice(0, 60);
-        }).join(", ");
-        return '<div class="table-row"><div><strong>' + escapeHtml(item.action) + '</strong><div class="muted">' + escapeHtml(item.adminEmail) + ' · ' + new Date(item.createdAt).toLocaleString("ru-RU") + '</div></div><div class="muted">' + details + '</div></div>';
-      }).join("") : '<div class="empty">Журнал пуст — действия появятся после первого входа.</div>';
+    // ---- Обработчики: заявки (рабочая база) ----
+    window.setLeadStatus = function (leadId, status) {
+      const patch = { status: status };
+      // Согласие на контакт фиксируется только при переводе в booked/completed/done.
+      if (["booked", "completed", "done"].indexOf(status) >= 0) patch.contacts_consent = true;
+      MarketplaceStore.adminUpdateLead(leadId, patch).then(function (res) {
+        if (!res.ok) return showMessage("admin-message", "Заявка: " + (res.error || "ошибка"), "error");
+        logAction("lead.status", "lead", leadId, { status: status });
+        showMessage("admin-message", "Статус заявки: " + statusLabel(status) + ".", "success");
+        refreshAdminData();
+      });
+    };
+
+    // ---- Обработчики: настройки (рабочая база) ----
+    function saveSettingsFromForm(event) {
+      event.preventDefault();
+      const payload = Object.fromEntries(new FormData(event.target).entries());
+      const jobs = [
+        MarketplaceStore.adminSaveSetting("moderation", { value: payload.moderationMode }),
+        MarketplaceStore.adminSaveSetting("deposit_default", { value: Number(payload.defaultDepositPercent || 0) }),
+        MarketplaceStore.adminSaveSetting("sla_response_hours", { value: Number(payload.leadResponseHours || 0) }),
+        MarketplaceStore.adminSaveSetting("commissions_enabled", { value: payload.commissionsEnabled === "true" || payload.commissionsEnabled === true })
+      ];
+      Promise.all(jobs).then(function (results) {
+        const failed = results.filter(function (r) { return !r.ok; });
+        if (failed.length) return showMessage("admin-message", "Настройки: " + (failed[0].error || "ошибка сохранения"), "error");
+        logAction("settings.update", "settings", null, { moderation: payload.moderationMode });
+        showMessage("admin-message", "Настройки сохранены в рабочей базе.", "success");
+        refreshAdminData();
+      });
     }
 
-    window.openAdminChat = function (dealId) {
-      const chat = MarketplaceStore.getChatByDealId(dealId);
-      const deal = MarketplaceStore.getDb().deals.find(function (item) { return item.id === dealId; });
-      if (!chat || !deal) return byId("chat-admin-box").innerHTML = '<div class="empty">Чат не найден.</div>';
-      byId("chat-admin-box").innerHTML = '<div class="section-head"><div><h2>Чат кейса</h2><p class="muted">' + escapeHtml(deal.profileName) + ' · ' + escapeHtml(deal.clientName) + '</p></div></div><div class="table-list">' + chat.messages.map(function (message) { return '<div class="hero-point"><strong>' + escapeHtml(message.sender) + '</strong><div class="muted">' + escapeHtml(message.createdAt.slice(0, 16).replace("T", " ")) + '</div><div>' + escapeHtml(message.text) + '</div></div>'; }).join("") + '</div>';
+    // ---- Локальные (localStorage) обработчики, оставшиеся от витрины ----
+    window.toggleHidden = function (profileId) {
+      const profile = MarketplaceStore.getProfileById(profileId);
+      if (!profile) return;
+      MarketplaceStore.updateProfile(profileId, { hidden: !profile.hidden });
+      refreshAdminData();
     };
-    window.approveProfile = function (profileId) { MarketplaceStore.updateProfile(profileId, { status: "approved", verified: true, hidden: false }); showMessage("admin-message", "Профиль одобрен.", "success"); renderDashboard(); };
-    window.toggleHidden = function (profileId) { const profile = MarketplaceStore.getProfileById(profileId); MarketplaceStore.updateProfile(profileId, { hidden: !profile.hidden }); renderDashboard(); };
-    window.toggleFeatured = function (profileId) { const profile = MarketplaceStore.getProfileById(profileId); MarketplaceStore.updateProfile(profileId, { featured: !profile.featured, planId: !profile.featured ? "featured" : profile.planId }); renderDashboard(); };
-    window.toggleReviewFeature = function (reviewId) { MarketplaceStore.toggleFeaturedReview(reviewId); renderDashboard(); };
-    window.moderateBoardPost = function (postId, status) { const result = MarketplaceStore.setBoardPostStatus(postId, status); if (result.ok) { showMessage("admin-message", "Объявление: " + (status === "approved" ? "одобрено." : status === "hidden" ? "скрыто." : "статус обновлён."), "success"); } renderDashboard(); };
+    window.toggleFeatured = function (profileId) {
+      const profile = MarketplaceStore.getProfileById(profileId);
+      if (!profile) return;
+      MarketplaceStore.updateProfile(profileId, { featured: !profile.featured, planId: !profile.featured ? "featured" : profile.planId });
+      refreshAdminData();
+    };
+    window.toggleReviewFeature = function (reviewId) { MarketplaceStore.toggleFeaturedReview(reviewId); refreshAdminData(); };
+    window.moderateBoardPost = function (postId, status) {
+      const result = MarketplaceStore.setBoardPostStatus(postId, status);
+      if (result.ok) {
+        logAction("board.moderate", "board_post", postId, { status: status });
+        showMessage("admin-message", "Объявление: " + (status === "approved" ? "одобрено." : status === "hidden" ? "скрыто." : "статус обновлён."), "success");
+      }
+      refreshAdminData();
+    };
     window.setBoardExpiry = function (postId) {
       const post = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true, includeExpired: true }).find(function (p) { return p.id === postId; });
       const current = post && post.expiresAt ? String(post.expiresAt).slice(0, 10) : "";
@@ -896,8 +1071,11 @@
       if (value === null) return;
       const trimmed = value.trim();
       const result = MarketplaceStore.setBoardPostExpiry(postId, trimmed ? trimmed + "T23:59:59.999Z" : null);
-      if (result.ok) { showMessage("admin-message", trimmed ? "Срок публикации обновлён до " + trimmed + "." : "Срок публикации снят.", "success"); }
-      renderDashboard();
+      if (result.ok) {
+        logAction("board.expiry", "board_post", postId, { expires: trimmed || null });
+        showMessage("admin-message", trimmed ? "Срок публикации обновлён до " + trimmed + "." : "Срок публикации снят.", "success");
+      }
+      refreshAdminData();
     };
     window.advanceAdminReleaseStatus = function (releaseId) {
       const release = MarketplaceStore.getDb().releases.find(function (item) { return item.id === releaseId; });
@@ -905,78 +1083,52 @@
       const chain = ["draft", "review", "scheduled", "distributed", "published"];
       const index = chain.indexOf(release.status);
       MarketplaceStore.updateReleaseStatus(releaseId, chain[(index + 1 + chain.length) % chain.length]);
-      renderDashboard();
+      refreshAdminData();
     };
     window.setPayoutStatus = function (requestId, status) {
       MarketplaceStore.updatePayoutRequestStatus(requestId, status);
+      logAction("payout.status", "payout", requestId, { status: status });
       showMessage("admin-message", "Статус выплаты обновлён.", "success");
-      renderDashboard();
+      refreshAdminData();
     };
     window.setStudioStatus = function (bookingId, status) {
       MarketplaceStore.updateStudioBookingStatus(bookingId, status);
       showMessage("admin-message", "Статус бронирования обновлён.", "success");
-      renderDashboard();
+      refreshAdminData();
     };
     window.setTicketStatus = function (ticketId, status) {
       MarketplaceStore.updateTicketStatus(ticketId, status);
       showMessage("admin-message", "Статус тикета обновлён.", "success");
-      renderDashboard();
+      refreshAdminData();
     };
-    function renderDashboard() {
-      const admin = MarketplaceStore.getCurrentAdmin();
-      const canUseAdmin = MarketplaceStore.canUseAdmin ? MarketplaceStore.canUseAdmin() : false;
-      const admins = ((MarketplaceStore.getDb().admins || []).filter(function (item) {
-        return String(item.email || "").trim().toLowerCase() !== "admin@palan.market";
-      }));
-      const setupForm = byId("admin-setup");
-      const loginForm = byId("admin-login");
-      byId("login-view").style.display = admin ? "none" : "grid";
-      byId("dashboard-view").style.display = admin ? "block" : "none";
-      if (!admin) {
-        if (!canUseAdmin) {
-          setupForm.style.display = "none";
-          loginForm.style.display = "none";
-          showMessage("login-message", "Админка закрыта. Управление доступно только владельцу в локальной сборке.", "error");
-          return;
-        }
-        setupForm.style.display = admins.length ? "none" : "grid";
-        loginForm.style.display = admins.length ? "grid" : "none";
-        if (!admins.length) {
-          showMessage("login-message", "Демо-администратор отключён. Создайте закрытый доступ владельца.", "success");
-        }
-        return;
-      }
-      if (!admin) return;
-      byId("admin-name").textContent = "Авторизован: " + admin.name;
-      renderStats(); renderAdminExecutive(); renderAdminSystemRail(); renderAdminCommandCenter(); renderAdminActivityFeed(); renderAdminFocusStrip(); renderSettings(); renderDictionaries(); renderProfiles(); renderLeadsAndQuotes(); renderReviews(); renderChats(); renderReleaseOps(); renderAdminReleaseTimeline(); renderRoyaltyOps(); renderAdminFinanceWidgets(); renderStudioOps(); renderAdminSupportDesk(); renderAdsOps(); renderComplaintsOps(); renderDictOps(); renderUsersOps(); renderAdminActionsOps();
-      byId("chat-admin-box").innerHTML = '<div class="empty">Выберите кейс, чтобы посмотреть чат.</div>';
-    }
-    byId("admin-setup").addEventListener("submit", function (event) {
-      event.preventDefault();
-      const payload = Object.fromEntries(new FormData(event.target).entries());
-      Promise.resolve(MarketplaceStore.createOwnerAdmin(payload)).then(function (result) {
-        if (!result.ok) return showMessage("login-message", result.message, "error");
-        showMessage("admin-message", "Закрытый доступ владельца создан.", "success");
-        renderDashboard();
-      });
-    });
-    byId("admin-login").addEventListener("submit", function (event) {
-      event.preventDefault();
-      const payload = Object.fromEntries(new FormData(event.target).entries());
-      Promise.resolve(MarketplaceStore.loginAdmin(payload.email, payload.password)).then(function (result) {
-        if (!result.ok) return showMessage("login-message", result.message, "error");
-        renderDashboard();
-      });
-    });
-    byId("logout-admin").addEventListener("click", function () { MarketplaceStore.logout(); renderDashboard(); });
-    byId("reset-db").addEventListener("click", function () { MarketplaceStore.resetDb(); showMessage("login-message", "База очищена. Закрытый доступ владельца сохранён, войдите заново.", "success"); renderDashboard(); });
-    byId("settings-form").addEventListener("submit", function (event) {
-      event.preventDefault();
-      const payload = Object.fromEntries(new FormData(event.target).entries());
-      MarketplaceStore.updateSettings({ moderationMode: payload.moderationMode, defaultDepositPercent: Number(payload.defaultDepositPercent || 30), leadResponseHours: Number(payload.leadResponseHours || 2), commissionsEnabled: payload.commissionsEnabled === "true" });
-      showMessage("admin-message", "Настройки сохранены.", "success");
-      renderDashboard();
-    });
+    window.removeCityByName = function (city) { MarketplaceStore.removeCity(city); refreshAdminData(); };
+    window.removeCategoryById = function (id) { if (window.confirm("Удалить категорию? Существующие карточки сохранятся.")) { MarketplaceStore.removeCategory(id); refreshAdminData(); } };
+    window.toggleAccountBlocked = function (type, id) {
+      const db = MarketplaceStore.getDb();
+      const key = type === "artist" ? "artists" : "users";
+      const account = (db[key] || []).find(function (item) { return item.id === id; });
+      if (!account) return;
+      MarketplaceStore.setAccountBlocked(type, id, !account.blocked);
+      logAction("account.block", type, id, { blocked: !account.blocked });
+      refreshAdminData();
+    };
+    window.setComplaintStatus = function (id, status) {
+      const reply = status === "resolved" ? (window.prompt("Ответ заявителю (необязательно):") || "") : undefined;
+      MarketplaceStore.updateComplaintStatus(id, status, reply);
+      logAction("complaint.status", "complaint", id, { status: status });
+      refreshAdminData();
+    };
+    window.openAdminChat = function (dealId) {
+      const chat = MarketplaceStore.getChatByDealId(dealId);
+      const deal = MarketplaceStore.getDb().deals.find(function (item) { return item.id === dealId; });
+      if (!chat || !deal) return byId("chat-admin-box").innerHTML = '<div class="empty">Чат не найден.</div>';
+      byId("chat-admin-box").innerHTML = '<div class="section-head"><div><h2>Чат кейса</h2><p class="muted">' + escapeHtml(deal.profileName) + ' · ' + escapeHtml(deal.clientName) + '</p></div></div><div class="table-list">' + chat.messages.map(function (message) { return '<div class="hero-point"><strong>' + escapeHtml(message.sender) + '</strong><div class="muted">' + escapeHtml(message.createdAt.slice(0, 16).replace("T", " ")) + '</div><div>' + escapeHtml(message.text) + '</div></div>'; }).join("") + '</div>';
+    };
+    window.gotoProfiles = function () { const el = byId("admin-profile-ops"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+    window.gotoLeads = function () { const el = byId("admin-commercial-ops"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+    window.gotoBoard = function () { const el = byId("admin-commercial-ops"); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); };
+
+    // ---- Статусы интеграций (email/telegram) ----
     function renderAuthStatus() {
       const cfg = window.PalanartAuthConfig || {};
       const modeEl = byId("auth-status-mode");
@@ -1025,7 +1177,96 @@
       queueEl.textContent = "всего " + stats.total + " · в ожидании " + stats.pending;
       sentEl.textContent = stats.sent + " / " + stats.failed;
     }
+
+    // ---- П. 5: главный рендер — гейт доступа ----
+    function renderDashboard() {
+      const loginView = byId("login-view");
+      const dashboardView = byId("dashboard-view");
+      const messageTarget = loginView ? "login-message" : "admin-message";
+      if (adminState.checking) {
+        loginView.style.display = "grid";
+        dashboardView.style.display = "none";
+        showMessage(messageTarget, "Проверяем сессию и права…", "info");
+        return;
+      }
+      if (!adminState.secure) {
+        loginView.style.display = "grid";
+        dashboardView.style.display = "none";
+        showMessage(messageTarget, "Панель доступна только по HTTPS. Откройте palanart.ru/admin.html (или войдите с подтверждённой сессией на сайте).", "error");
+        return;
+      }
+      if (!adminState.session) {
+        loginView.style.display = "grid";
+        dashboardView.style.display = "none";
+        showMessage(messageTarget, "Войдите через личный кабинет (e-mail или Google) и вернитесь сюда — права проверятся автоматически.", "info");
+        return;
+      }
+      if (!adminState.isAdmin) {
+        loginView.style.display = "grid";
+        dashboardView.style.display = "none";
+        byId("admin-name").textContent = "Сессия: " + (adminState.session.email || "");
+        showMessage(messageTarget, "Сессия подтверждена, но права администратора не выданы (is_admin() = false). Обратитесь к владельцу проекта.", "error");
+        return;
+      }
+      loginView.style.display = "none";
+      dashboardView.style.display = "block";
+      byId("admin-name").textContent = "Администратор: " + (adminState.session.email || "");
+      renderStats(); renderAdminExecutive(); renderAdminSystemRail(); renderAdminCommandCenter(); renderAdminActivityFeed(); renderAdminFocusStrip(); renderSettings(); renderDictionaries(); renderProfiles(); renderLeadsAndQuotes(); renderReviews(); renderChats(); renderReleaseOps(); renderAdminReleaseTimeline(); renderRoyaltyOps(); renderAdminFinanceWidgets(); renderStudioOps(); renderAdminSupportDesk(); renderAdsOps(); renderComplaintsOps(); renderUsersOps(); renderAdminActionsOps();
+      byId("chat-admin-box").innerHTML = '<div class="empty">Выберите кейс, чтобы посмотреть чат.</div>';
+    }
+
+    function refreshAdminData() {
+      if (!adminState.isAdmin) return;
+      loadAdminData().then(function () { renderDashboard(); });
+    }
+
+    // ---- События ----
+    byId("admin-login").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const auth = window.PalanartAdminAuth;
+      if (!auth || !auth.isConfigured()) return showMessage("login-message", "Вход не настроен: проверьте auth-config.js.", "error");
+      if (!auth.isSecureOrigin()) return showMessage("login-message", "Админ-вход доступен только по HTTPS.", "error");
+      const payload = Object.fromEntries(new FormData(event.target).entries());
+      const email = String(payload.email || "").trim();
+      const password = String(payload.password || "");
+      if (!email || !password) return showMessage("login-message", "Укажите e-mail и пароль.", "error");
+      showMessage("login-message", "Входим…", "info");
+      auth.signInEmail(email, password).then(function (res) {
+        if (res.error) {
+          showMessage("login-message", res.error.message || "Вход не удался. Проверьте e-mail и пароль.", "error");
+          return;
+        }
+        return checkAdminAccess();
+      });
+    });
+    byId("google-admin").addEventListener("click", function () {
+      const auth = window.PalanartAdminAuth;
+      if (!auth || !auth.isConfigured()) return showMessage("login-message", "Вход не настроен: проверьте auth-config.js.", "error");
+      if (!auth.isSecureOrigin()) return showMessage("login-message", "Админ-вход доступен только по HTTPS.", "error");
+      showMessage("login-message", "Открываем Google…", "info");
+      auth.signInGoogle().then(function (res) {
+        if (res.error) showMessage("login-message", res.error.message || "Не удалось открыть Google.", "error");
+      });
+    });
+    byId("logout-admin").addEventListener("click", function () {
+      const auth = window.PalanartAdminAuth;
+      const done = function () {
+        adminState.session = null;
+        adminState.isAdmin = false;
+        renderDashboard();
+      };
+      if (auth && auth.signOut) { auth.signOut().then(done, done); } else { done(); }
+    });
+    byId("reset-db").addEventListener("click", function () {
+      if (!window.confirm("Очистить локальную витрину браузера? Рабочая база Supabase НЕ затрагивается.")) return;
+      MarketplaceStore.resetDb();
+      showMessage("admin-message", "Локальная витрина очищена. Рабочая база не изменена.", "success");
+      refreshAdminData();
+    });
+    byId("settings-form").addEventListener("submit", saveSettingsFromForm);
+
     renderAuthStatus();
+
     byId("royalty-form").addEventListener("submit", function (event) {
       event.preventDefault();
       const payload = Object.fromEntries(new FormData(event.target).entries());
@@ -1049,8 +1290,9 @@
       });
       event.target.reset();
       showMessage("admin-message", "Финансовый отчёт опубликован, баланс исполнителя пополнен.", "success");
-      renderDashboard();
+      refreshAdminData();
     });
+
     (function initPortalScenes() {
       const sections = Array.from(document.querySelectorAll("[data-scene]"));
       if (!sections.length) return;
@@ -1071,7 +1313,12 @@
         sections.forEach(function (section) { observer.observe(section); });
       }
     })();
-    renderDashboard();
+
+    // ---- Запуск: проверка доступа, затем данные ----
+    checkAdminAccess().then(function () {
+      if (adminState.isAdmin) return loadAdminData();
+      return Promise.resolve();
+    }).then(function () { renderDashboard(); });
   </script>
 </body>
 </html>
