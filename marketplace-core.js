@@ -1332,7 +1332,40 @@
     };
     db.boardPosts.unshift(post);
     saveDb(db);
+    // П.7: доска — облако-авторитетная. Синхронный ответ (для UI) + фоновая запись в Supabase.
+    // RLS board_insert разрешает автору вставлять только status='pending' (свой),
+    // поэтому автосогласование = вставка pending → обновление published (оба шага разрешены автору).
+    pushBoardPostToCloud(post);
     return post;
+  }
+
+  // П.7: фоновая запись поста доски в Supabase. Гость (без auth) остаётся локальным.
+  function pushBoardPostToCloud(post) {
+    if (!CLOUD_STATE.enabled) return;
+    const uid = currentAuthUid();
+    if (!uid) return;
+    const row = toRow("boardPosts", post, getDb());
+    row.user_id = uid;
+    // Шаг 1: вставка как pending (RLS разрешает автору только pending).
+    row.status = "pending";
+    cloudFetch("palanart_board_posts?select=local_id,id", {
+      method: "POST",
+      headers: Object.assign(cloudAuthHeaders(), { "Prefer": "return=representation,resolution=ignore-duplicates" }),
+      body: JSON.stringify(row)
+    }).then(function (res) {
+      if (!res.ok) { CLOUD_STATE.lastError = "board_push:" + res.status; return null; }
+      const created = (Array.isArray(res.body) && res.body[0]) || {};
+      const id = created.id || row.id;
+      // Шаг 2: автосогласование — публикуем (автор может обновлять свой пост).
+      if (post.status === "approved") {
+        return cloudFetch("palanart_board_posts?id=eq." + encodeURIComponent(id), {
+          method: "PATCH",
+          headers: Object.assign(cloudAuthHeaders(), { "Prefer": "return=minimal" }),
+          body: JSON.stringify({ status: "published" })
+        }).then(function (r2) { if (!r2.ok) CLOUD_STATE.lastError = "board_publish:" + r2.status; return r2; });
+      }
+      return res;
+    }).catch(function () {});
   }
 
   function isBoardPostExpired(post) {
@@ -1396,6 +1429,16 @@
     };
     post.replies.unshift(reply);
     saveDb(db);
+    // П.7: отклики — облако-авторитетные. RLS board_update разрешает обновлять только автору,
+    // поэтому кросс-пользовательский отклик идёт через RPC add_board_reply (SECURITY DEFINER).
+    // Фоновая запись — не блокирует UI. Гость (без auth) остаётся локальным.
+    if (CLOUD_STATE.enabled && currentAuthUid()) {
+      cloudFetch("rpc/add_board_reply", {
+        method: "POST",
+        headers: Object.assign(cloudAuthHeaders(), { "Prefer": "return=minimal" }),
+        body: JSON.stringify({ post_id: postId, name: reply.name, message: reply.message })
+      }).catch(function () {});
+    }
     return { ok: true, post: post, reply: reply };
   }
 
@@ -1970,11 +2013,20 @@
     if (kind === "click") ad.clicks = Number(ad.clicks || 0) + 1;
     else ad.views = Number(ad.views || 0) + 1;
     saveDb(db);
+    // П.7: счётчики рекламы — облако-авторитетные. Инкремент идёт через RPC track_ad_event
+    // (SECURITY DEFINER, обход RLS), чтобы просмотры/переходы сохранялись в Supabase,
+    // а не только в localStorage. Фоновая запись — не блокирует рендер витрины.
+    adminTrackAdEvent(adId, kind).catch(function () {});
   }
 
   // ==================== ЖАЛОБЫ И ТЕХНИЧЕСКИЕ ОБРАЩЕНИЯ ====================
 
+  // П.7: обращения — облако-авторитетная коллекция. Запись идёт напрямую в Supabase
+  // (та же логика, что у adminCreateComplaint). Возвращает Promise.
   function createComplaint(payload) {
+    // П.7: обращения — облако-авторитетные. Синхронный локальный ответ (для UI) +
+    // фоновая запись в Supabase. Гость (без auth) тоже создаёт — RLS complaints_insert
+    // разрешает authenticated и anon.
     const db = getDb();
     if (!Array.isArray(db.complaints)) db.complaints = [];
     const subject = String(payload.subject || "").trim();
@@ -1995,7 +2047,21 @@
     db.complaints.unshift(item);
     saveDb(db);
     notify("admin", "all", "Новое обращение: " + item.subject, { complaintId: item.id });
+    pushComplaintToCloud(item);
     return { ok: true, complaint: item };
+  }
+
+  // П.7: фоновая запись обращения в Supabase (дurable). Не блокирует UI.
+  function pushComplaintToCloud(item) {
+    if (!CLOUD_STATE.enabled) return;
+    const row = toRow("complaints", item, getDb());
+    cloudFetch("palanart_complaints?select=local_id,id", {
+      method: "POST",
+      headers: Object.assign(cloudAuthHeaders(), { "Prefer": "return=representation,resolution=ignore-duplicates" }),
+      body: JSON.stringify(row)
+    }).then(function (res) {
+      if (!res.ok) CLOUD_STATE.lastError = "complaint_push:" + res.status;
+    }).catch(function () {});
   }
 
   function getComplaints(status) {
@@ -2307,6 +2373,23 @@
   // ---- Мапперы локальный объект <-> строка облака ----
   // Типизированные колонки нужны для RLS/индексов; весь объект дублируется в
   // data jsonb, чтобы pull не терял поля без типизированной колонки.
+  // Бюджет объявления доски хранится в `budget` (строка, напр. "от 50000");
+  // извлекаем первое число для плоской колонки price (фильтры/сортировка).
+  function budgetToNumber(price, budget) {
+    if (price != null && price !== "") {
+      const n = Number(price);
+      if (!isNaN(n)) return n;
+    }
+    if (budget != null && budget !== "") {
+      const m = String(budget).replace(/\s/g, "").match(/\d+(?:[.,]\d+)?/);
+      if (m) {
+        const n = Number(m[0].replace(",", "."));
+        if (!isNaN(n)) return n;
+      }
+    }
+    return null;
+  }
+
   function toRow(collection, item, db) {
     const row = { local_id: item.id, data: item };
     const ts = item.updatedAt || item.createdAt || new Date().toISOString();
@@ -2386,7 +2469,8 @@
       row.city = item.city || "";
       row.description = item.description || "";
       row.contact_info = item.contactInfo || "";
-      row.price = item.price != null ? Number(item.price) : null;
+      // createBoardPost хранит бюджет в `budget` (строка); поддерживаем и `price` (число).
+      row.price = budgetToNumber(item.price, item.budget);
       // БД: status check (status in ('pending','published','hidden','expired')); локально approved=published.
       row.status = item.status === "approved" ? "published" : (item.status || "pending");
       row.expires_at = item.expiresAt || null;
@@ -2396,10 +2480,12 @@
       row.title = item.title || "";
       row.image_url = item.imageUrl || "";
       row.link_url = item.linkUrl || "";
-      row.description = item.description || "";
+      // createAd хранит текст в `text`; поддерживаем и `description`.
+      row.description = item.description || item.text || "";
       row.status = item.status || "active";
-      row.starts_at = item.startsAt || null;
-      row.ends_at = item.endsAt || null;
+      // createAd хранит даты в startDate/endDate (YYYY-MM-DD); поддерживаем и startsAt/endsAt.
+      row.starts_at = item.startsAt || item.startDate || null;
+      row.ends_at = item.endsAt || item.endDate || null;
       row.views = item.views != null ? Number(item.views) : 0;
       row.clicks = item.clicks != null ? Number(item.clicks) : 0;
     } else if (collection === "complaints") {
@@ -2422,9 +2508,15 @@
   }
 
   function fromRow(collection, row) {
-    let item = null;
+    // П.7: плоские колонки — авторитетный источник (дизайн миграции 2.3).
+    // data jsonb — это снапшот на момент создания; частичные PATCH (смена статуса,
+    // VIP, счётчики, срок публикации) обновляют ТОЛЬКО плоские колонки, поэтому data
+    // может устареть. Наносим плоские колонки поверх data, чтобы читать свежие значения.
+    // rowToPlainObject возвращает только непустые плоские значения, поэтому пустые
+    // колонки не затирают содержимое data.
+    let item;
     if (row.data && typeof row.data === "object" && Object.keys(row.data).length) {
-      item = Object.assign({}, row.data);
+      item = Object.assign({}, row.data, rowToPlainObject(row));
     } else {
       item = rowToPlainObject(row);
     }
@@ -2452,7 +2544,9 @@
       ["page","page"],["currency","currency"],["authorName","author_name"],
       ["eventType","event_type"],["postType","post_type"],["contactInfo","contact_info"],
       ["contactName","contact_name"],["contactPhone","contact_phone"],["contactEmail","contact_email"],
-      ["expiresAt","expires_at"]
+      ["expiresAt","expires_at"],["slot","slot"],["budget","budget"],
+      ["imageUrl","image_url"],["linkUrl","link_url"],
+      ["startsAt","starts_at"],["endsAt","ends_at"]
     ];
     map.forEach(function (pair) { if (row[pair[1]] != null) item[pair[0]] = row[pair[1]]; });
     // Публичное представление хранит фото в photo_url; локально это photo.
@@ -2472,6 +2566,11 @@
     if (item.vip == null && item.isVip != null) item.vip = item.isVip;
     if (item.priceFrom == null && item.priceMin != null) item.priceFrom = item.priceMin;
     if (row.category) item.categories = String(row.category).split(",").filter(Boolean);
+    // Реклама: плоская колонка description хранит текст объявления; локально это `text`.
+    if (item.text == null && row.description != null) item.text = row.description;
+    // Даты рекламы: плоские starts_at/ends_at -> локальные startDate/endDate (YYYY-MM-DD).
+    if (item.startDate == null && row.starts_at) item.startDate = String(row.starts_at).slice(0, 10);
+    if (item.endDate == null && row.ends_at) item.endDate = String(row.ends_at).slice(0, 10);
     if (row.skills) item.skills = row.skills;
     if (row.languages) item.languages = row.languages;
     if (row.portfolio) item.portfolio = row.portfolio;
@@ -2500,9 +2599,15 @@
     // Auth already creates the owner's profile with id=auth.uid(). Merge that
     // row by its primary key; local_id is still null before the first card save.
     const conflictColumn = collectionKey === "profiles" ? "id" : "local_id";
+    // Облако — источник истины для рекламы/обращений/доски: записи идут напрямую в БД
+    // (admin* / createComplaint / replyToPost). Локальный кеш пушится только для посева
+    // legacy-данных (insert-if-not-exists), но НЕ перезаписывает свежие облачные строки
+    // (ignore-duplicates) — иначе устаревший кеш затрёт правки.
+    var CLOUD_AUTHORITATIVE = { ads: true, complaints: true, boardPosts: true };
+    var resolution = CLOUD_AUTHORITATIVE[collectionKey] ? "ignore-duplicates" : "merge-duplicates";
     const result = await cloudFetch(table + "?on_conflict=" + conflictColumn + "&select=id,local_id", {
       method: "POST",
-      headers: Object.assign(cloudAuthHeaders(), { "Prefer": "resolution=merge-duplicates,return=representation" }),
+      headers: Object.assign(cloudAuthHeaders(), { "Prefer": "resolution=" + resolution + ",return=representation" }),
       body: JSON.stringify(payload)
     });
     if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
@@ -2743,6 +2848,155 @@
     return { ok: true, rows: rows };
   }
 
+  // ==================== ПРЯМЫЕ ЗАПИСИ В SUPABASE: реклама / обращения / доска ====================
+  // Эти коллекции читаются напрямую из облака (adminFetch*), поэтому записи тоже идут
+  // прямо в БД — без промежуточного локального кеша и без гонки push-синхронизации.
+  // Фильтр по local_id: PK (id) — uuid, генерируемый БД; local_id — наш идентификатор.
+
+  async function adminCreateAd(payload) {
+    const title = String(payload.title || "").trim();
+    if (!title) return { ok: false, message: "Укажите название объявления." };
+    const now = new Date();
+    const ad = {
+      id: newId("ad"),
+      title: title,
+      text: String(payload.text || "").trim().slice(0, 1000),
+      slot: AD_SLOTS.some(function (slot) { return slot.id === payload.slot; }) ? payload.slot : "hero",
+      city: String(payload.city || "").trim(),
+      imageUrl: String(payload.imageUrl || "").trim(),
+      linkUrl: String(payload.linkUrl || "").trim(),
+      startDate: payload.startDate || now.toISOString().slice(0, 10),
+      endDate: payload.endDate || "",
+      status: payload.status || "active",
+      views: 0,
+      clicks: 0,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      createdBy: payload.createdBy || "admin"
+    };
+    const row = toRow("ads", ad, getDb());
+    const res = await cloudFetch("palanart_ads?select=local_id,id", { method: "POST", body: JSON.stringify(row) });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    logAdminAction("ad.create", { adId: ad.id, title: ad.title, slot: ad.slot });
+    return { ok: true, ad: ad };
+  }
+
+  async function adminUpdateAd(id, patch) {
+    const res = await cloudFetch("palanart_ads?local_id=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    logAdminAction("ad.update", { adId: id, patch: patch });
+    return { ok: true };
+  }
+
+  async function adminDeleteAd(id) {
+    const res = await cloudFetch("palanart_ads?local_id=eq." + encodeURIComponent(id), { method: "DELETE" });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    logAdminAction("ad.delete", { adId: id });
+    return { ok: true };
+  }
+
+  async function adminCreateComplaint(payload) {
+    const subject = String(payload.subject || "").trim();
+    const text = String(payload.text || "").trim();
+    if (!subject || !text) return { ok: false, message: "Заполните тему и описание обращения." };
+    const now = new Date();
+    const item = {
+      id: newId("cmp"),
+      type: payload.type || "error",
+      subject: subject.slice(0, 200),
+      text: text.slice(0, 3000),
+      contact: String(payload.contact || "").trim().slice(0, 200),
+      page: String(payload.page || "").slice(0, 300),
+      status: "new",
+      reply: "",
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString()
+    };
+    const row = toRow("complaints", item, getDb());
+    const res = await cloudFetch("palanart_complaints?select=local_id,id", { method: "POST", body: JSON.stringify(row) });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    notify("admin", "all", "Новое обращение: " + item.subject, { complaintId: item.id });
+    return { ok: true, complaint: item };
+  }
+
+  async function adminUpdateComplaint(id, patch) {
+    const res = await cloudFetch("palanart_complaints?local_id=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    logAdminAction("complaint.update", { complaintId: id, patch: patch });
+    return { ok: true };
+  }
+
+  async function adminCreateBoardPost(payload) {
+    const uid = currentAuthUid();
+    if (!uid) return { ok: false, message: "Войдите, чтобы опубликовать объявление." };
+    const now = new Date();
+    const item = {
+      id: newId("bp"),
+      postType: payload.postType || "request",
+      title: String(payload.title || "").trim().slice(0, 200),
+      description: String(payload.description || "").trim().slice(0, 3000),
+      city: String(payload.city || "").trim(),
+      eventDate: payload.eventDate || "",
+      eventTime: payload.eventTime || "",
+      budget: payload.budget != null ? String(payload.budget).trim() : "",
+      contactInfo: String(payload.contactInfo || "").trim().slice(0, 300),
+      status: "pending",
+      replies: [],
+      userId: uid,
+      authUserId: uid,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString()
+    };
+    const row = toRow("boardPosts", item, getDb());
+    const res = await cloudFetch("palanart_board_posts?select=local_id,id", { method: "POST", body: JSON.stringify(row) });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true, post: item };
+  }
+
+  async function adminUpdateBoardPost(id, patch) {
+    const res = await cloudFetch("palanart_board_posts?local_id=eq." + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    return { ok: true };
+  }
+
+  async function adminDeleteBoardPost(id) {
+    const res = await cloudFetch("palanart_board_posts?local_id=eq." + encodeURIComponent(id), { method: "DELETE" });
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    logAdminAction("board.delete", { postId: id });
+    return { ok: true };
+  }
+
+  async function adminTrackAdEvent(adId, kind) {
+    // Счётчики просмотров/переходов — атомарно на сервере (RPC track_ad_event).
+    const res = await cloudFetch("rpc/track_ad_event", {
+      method: "POST",
+      body: JSON.stringify({ ad_id: adId, kind: kind === "click" ? "click" : "view" })
+    });
+    if (!res.ok && res.status !== 204) {
+      // RPC может отсутствовать в старых схемах — не критично, логируем.
+      CLOUD_STATE.lastError = "track_ad_event:" + res.status;
+    }
+    return { ok: res.ok || res.status === 204 };
+  }
+
+  // Обёртки для модерации доски (используются admin.html).
+  async function adminModerateBoardPost(id, status) {
+    return adminUpdateBoardPost(id, { status: status });
+  }
+
+  async function adminSetBoardPostExpiry(id, expiresAt) {
+    return adminUpdateBoardPost(id, { expires_at: expiresAt || null });
+  }
+
   // Настройки: ключевые пары (key -> jsonb value).
   async function adminFetchSettings() {
     const res = await cloudFetch("palanart_settings?select=key,value,updated_at");
@@ -2935,6 +3189,21 @@
     adminFetchLeads: adminFetchLeads,
     adminUpdateLead: adminUpdateLead,
     adminFetchQuotes: adminFetchQuotes,
+    // П.7: реклама / обращения / доска — прямое чтение и запись в Supabase.
+    adminFetchAds: adminFetchAds,
+    adminCreateAd: adminCreateAd,
+    adminUpdateAd: adminUpdateAd,
+    adminDeleteAd: adminDeleteAd,
+    adminTrackAdEvent: adminTrackAdEvent,
+    adminFetchComplaints: adminFetchComplaints,
+    adminCreateComplaint: adminCreateComplaint,
+    adminUpdateComplaint: adminUpdateComplaint,
+    adminFetchBoardPosts: adminFetchBoardPosts,
+    adminCreateBoardPost: adminCreateBoardPost,
+    adminUpdateBoardPost: adminUpdateBoardPost,
+    adminDeleteBoardPost: adminDeleteBoardPost,
+    adminModerateBoardPost: adminModerateBoardPost,
+    adminSetBoardPostExpiry: adminSetBoardPostExpiry,
     adminFetchSettings: adminFetchSettings,
     adminSaveSetting: adminSaveSetting,
     adminLogAction: adminLogAction,

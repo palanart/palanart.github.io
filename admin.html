@@ -594,7 +594,8 @@
     // ---- Состояние панели (данные из рабочей базы Supabase) ----
     const adminState = {
       secure: true, session: null, isAdmin: false, checking: true,
-      profiles: [], leads: [], quotes: [], actions: [], settings: {}
+      profiles: [], leads: [], quotes: [], actions: [], settings: {},
+      ads: [], complaints: [], boardPosts: []
     };
     const LEAD_STATUSES = ["new", "contacted", "in_progress", "quoted", "replied", "accepted", "declined", "booked", "completed", "done", "cancelled"];
     const PROFILE_STATUSES = ["pending", "published", "hidden", "blocked"];
@@ -639,6 +640,19 @@
         }),
         MarketplaceStore.adminFetchSettings().then(function (res) {
           adminState.settings = res.ok ? res.map : {};
+        }),
+        // П.7: реклама / обращения / доска читаются напрямую из Supabase.
+        MarketplaceStore.adminFetchAds().then(function (res) {
+          adminState.ads = res.ok ? res.rows : [];
+          if (!res.ok) showMessage("admin-message", "Реклама: " + (res.error || "ошибка чтения"), "error");
+        }),
+        MarketplaceStore.adminFetchComplaints().then(function (res) {
+          adminState.complaints = res.ok ? res.rows : [];
+          if (!res.ok) showMessage("admin-message", "Обращения: " + (res.error || "ошибка чтения"), "error");
+        }),
+        MarketplaceStore.adminFetchBoardPosts().then(function (res) {
+          adminState.boardPosts = res.ok ? res.rows : [];
+          if (!res.ok) showMessage("admin-message", "Доска: " + (res.error || "ошибка чтения"), "error");
         })
       ];
       await Promise.all(jobs);
@@ -825,7 +839,8 @@
     function renderBoardModeration() {
       const box = byId("admin-board-list");
       if (!box) return;
-      const posts = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true, includeExpired: true });
+      // П.7: данные из Supabase (loadAdminData), не из локального кеша.
+      const posts = adminState.boardPosts || [];
       const statusBadge = function (status) {
         if (status === "pending") return '<span class="badge warn">На проверке</span>';
         if (status === "hidden") return '<span class="badge">Скрыто</span>';
@@ -943,7 +958,8 @@
     }
 
     function renderComplaintsOps() {
-      const complaints = (MarketplaceStore.getDb().complaints || []).slice().sort(function (a, b) {
+      // П.7: данные из Supabase (loadAdminData), не из локального кеша.
+      const complaints = (adminState.complaints || []).slice().sort(function (a, b) {
         return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
       });
       const statusMap = { new: "Новое", in_progress: "В работе", resolved: "Решено", closed: "Закрыто" };
@@ -957,15 +973,28 @@
       return { active: "Активно", paused: "Пауза", ended: "Завершено" }[status] || status;
     }
     function renderAdsOps() {
-      const ads = MarketplaceStore.getAds();
+      // П.7: данные из Supabase (loadAdminData), не из локального кеша.
+      const ads = adminState.ads || [];
       byId("admin-ads-list").innerHTML = ads.length ? ads.map(function (ad) {
         const slotLabel = ({ hero: "Главная", catalog: "Каталог", profile: "Карточка", board: "Доска" })[ad.slot] || ad.slot;
         const period = ad.startDate + (ad.endDate ? " — " + ad.endDate : " — без даты окончания");
         return '<div class="table-row"><div><strong>' + escapeHtml(ad.title) + '</strong><div class="muted">' + escapeHtml(slotLabel) + ' · ' + escapeHtml(period) + (ad.city ? ' · ' + escapeHtml(ad.city) : "") + '</div></div><div class="muted">Просмотры: ' + Number(ad.views || 0) + ' · Переходы: ' + Number(ad.clicks || 0) + '</div><div><span class="badge accent">' + escapeHtml(adStatusLabel(ad.status)) + '</span></div><div class="inline-actions"><button class="ghost-btn" type="button" onclick="setAdStatus(\'' + ad.id + '\', \'' + (ad.status === "active" ? "paused" : "active") + '\')">' + (ad.status === "active" ? "Пауза" : "Включить") + '</button><button class="ghost-btn" type="button" onclick="deleteAdById(\'' + ad.id + '\')">Удалить</button></div></div>';
       }).join("") : '<div class="empty">Рекламных объявлений пока нет. Создайте первое — оно появится в выбранном слоте.</div>';
     }
-    window.setAdStatus = function (id, status) { MarketplaceStore.updateAd(id, { status: status }); logAction("ad.status", "ad", id, { status: status }); refreshAdminData(); };
-    window.deleteAdById = function (id) { if (window.confirm("Удалить объявление?")) { MarketplaceStore.deleteAd(id); logAction("ad.delete", "ad", id, {}); refreshAdminData(); } };
+    // П.7: прямые записи в Supabase (без локального кеша и гонки синхронизации).
+    window.setAdStatus = function (id, status) {
+      MarketplaceStore.adminUpdateAd(id, { status: status }).then(function (res) {
+        if (res.ok) { logAction("ad.status", "ad", id, { status: status }); refreshAdminData(); }
+        else showMessage("admin-message", "Реклама: " + (res.error || "ошибка записи"), "error");
+      });
+    };
+    window.deleteAdById = function (id) {
+      if (!window.confirm("Удалить объявление?")) return;
+      MarketplaceStore.adminDeleteAd(id).then(function (res) {
+        if (res.ok) { logAction("ad.delete", "ad", id, {}); refreshAdminData(); }
+        else showMessage("admin-message", "Реклама: " + (res.error || "ошибка удаления"), "error");
+      });
+    };
 
     // ---- П. 7: журнал административных действий (palanart_admin_actions) ----
     function renderAdminActionsOps() {
@@ -1080,25 +1109,30 @@
     };
     window.toggleReviewFeature = function (reviewId) { MarketplaceStore.toggleFeaturedReview(reviewId); refreshAdminData(); };
     window.moderateBoardPost = function (postId, status) {
-      const result = MarketplaceStore.setBoardPostStatus(postId, status);
-      if (result.ok) {
-        logAction("board.moderate", "board_post", postId, { status: status });
-        showMessage("admin-message", "Объявление: " + (status === "approved" ? "одобрено." : status === "hidden" ? "скрыто." : "статус обновлён."), "success");
-      }
-      refreshAdminData();
+      // П.7: прямая запись в Supabase.
+      MarketplaceStore.adminModerateBoardPost(postId, status).then(function (res) {
+        if (res.ok) {
+          logAction("board.moderate", "board_post", postId, { status: status });
+          showMessage("admin-message", "Объявление: " + (status === "approved" ? "одобрено." : status === "hidden" ? "скрыто." : "статус обновлён."), "success");
+        } else showMessage("admin-message", "Доска: " + (res.error || "ошибка записи"), "error");
+        refreshAdminData();
+      });
     };
     window.setBoardExpiry = function (postId) {
-      const post = MarketplaceStore.getBoardPosts({ includePending: true, includeHidden: true, includeExpired: true }).find(function (p) { return p.id === postId; });
+      // П.7: данные из Supabase (adminState.boardPosts).
+      const post = (adminState.boardPosts || []).find(function (p) { return p.id === postId; });
       const current = post && post.expiresAt ? String(post.expiresAt).slice(0, 10) : "";
       const value = window.prompt("Срок публикации (ГГГГ-ММ-ДД). Оставьте пустым, чтобы убрать срок:", current);
       if (value === null) return;
       const trimmed = value.trim();
-      const result = MarketplaceStore.setBoardPostExpiry(postId, trimmed ? trimmed + "T23:59:59.999Z" : null);
-      if (result.ok) {
-        logAction("board.expiry", "board_post", postId, { expires: trimmed || null });
-        showMessage("admin-message", trimmed ? "Срок публикации обновлён до " + trimmed + "." : "Срок публикации снят.", "success");
-      }
-      refreshAdminData();
+      const expiresAt = trimmed ? trimmed + "T23:59:59.999Z" : null;
+      MarketplaceStore.adminSetBoardPostExpiry(postId, expiresAt).then(function (res) {
+        if (res.ok) {
+          logAction("board.expiry", "board_post", postId, { expires: trimmed || null });
+          showMessage("admin-message", trimmed ? "Срок публикации обновлён до " + trimmed + "." : "Срок публикации снят.", "success");
+        } else showMessage("admin-message", "Доска: " + (res.error || "ошибка записи"), "error");
+        refreshAdminData();
+      });
     };
     window.advanceAdminReleaseStatus = function (releaseId) {
       const release = MarketplaceStore.getDb().releases.find(function (item) { return item.id === releaseId; });
@@ -1137,9 +1171,13 @@
     };
     window.setComplaintStatus = function (id, status) {
       const reply = status === "resolved" ? (window.prompt("Ответ заявителю (необязательно):") || "") : undefined;
-      MarketplaceStore.updateComplaintStatus(id, status, reply);
-      logAction("complaint.status", "complaint", id, { status: status });
-      refreshAdminData();
+      const patch = { status: status };
+      if (reply !== undefined) patch.reply = reply;
+      // П.7: прямая запись в Supabase.
+      MarketplaceStore.adminUpdateComplaint(id, patch).then(function (res) {
+        if (res.ok) { logAction("complaint.status", "complaint", id, { status: status }); refreshAdminData(); }
+        else showMessage("admin-message", "Обращение: " + (res.error || "ошибка записи"), "error");
+      });
     };
     window.openAdminChat = function (dealId) {
       const chat = MarketplaceStore.getChatByDealId(dealId);
@@ -1284,6 +1322,26 @@
     });
     // П. 5 аудита UI: кнопка «Очистить базу» удалена из рабочего интерфейса.
     byId("settings-form").addEventListener("submit", saveSettingsFromForm);
+
+    // П.7: форма создания рекламного объявления (кнопка «Опубликовать» была без обработчика).
+    // Запись идёт напрямую в Supabase (adminCreateAd) — без локального кеша.
+    byId("admin-ad-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const payload = Object.fromEntries(new FormData(event.target).entries());
+      if (!payload.title || !String(payload.title).trim()) {
+        return showMessage("admin-message", "Укажите название объявления.", "error");
+      }
+      MarketplaceStore.adminCreateAd(payload).then(function (res) {
+        if (res.ok) {
+          logAction("ad.create", "ad", res.ad.id, { title: res.ad.title, slot: res.ad.slot });
+          showMessage("admin-message", "Объявление опубликовано.", "success");
+          event.target.reset();
+          refreshAdminData();
+        } else {
+          showMessage("admin-message", "Реклама: " + (res.error || "ошибка создания"), "error");
+        }
+      });
+    });
 
     renderAuthStatus();
 
