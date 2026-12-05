@@ -2223,7 +2223,7 @@
   // Маппинг local_id (строковый id приложения) -> uuid облака хранится в
   // localStorage, чтобы связывать FK (profile_id, lead_id, customer_user_id).
 
-  var CLOUD_STATE = { ready: null, enabled: false, lastError: "", missingTables: {} };
+  var CLOUD_STATE = { ready: null, enabled: false, lastError: "", missingTables: {}, pendingChecked: false };
   var CLOUD_SYNC_DEBOUNCE = null;
   var CLOUD_IDMAP_KEY = "palanart_cloud_id_map_v1";
   // Порядок push важен: сначала родители (profiles), потом дети (leads/quotes/...).
@@ -2243,6 +2243,73 @@
     tickets: "palanart_tickets"
   };
   var CLOUD_PUSH_ORDER_PENDING = ["chats", "releases", "royaltyReports", "ledgerEntries", "payoutRequests", "studioBookings", "documents", "tickets"];
+
+  // П.6 ревизия: кэш результата пробы таблиц миграции 2.4.
+  // «missing» живёт 30 минут: после применения 2.4 разделы подключатся
+  // автоматически без обновления кода. «ok» — бессрочно (таблицы не исчезают).
+  var PENDING_PROBE_KEY = "palanart_pending_probe_v1";
+  var PENDING_PROBE_TTL_MS = 30 * 60 * 1000;
+
+  function readPendingProbeCache() {
+    try {
+      var raw = localStorage.getItem(PENDING_PROBE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !parsed.status || !parsed.ts) return null;
+      if (parsed.status === "missing" && (Date.now() - parsed.ts) > PENDING_PROBE_TTL_MS) return null;
+      return parsed;
+    } catch (error) { return null; }
+  }
+
+  function writePendingProbeCache(status) {
+    try { localStorage.setItem(PENDING_PROBE_KEY, JSON.stringify({ status: status, ts: Date.now() })); } catch (error) { /* ignore */ }
+  }
+
+  function enablePendingTables() {
+    CLOUD_STATE.pendingEnabled = true;
+    for (var pk in CLOUD_TABLES_PENDING) {
+      if (Object.prototype.hasOwnProperty.call(CLOUD_TABLES_PENDING, pk)) CLOUD_TABLES[pk] = CLOUD_TABLES_PENDING[pk];
+    }
+  }
+
+  // Есть ли повод проверять таблицы 2.4: локальные данные в pending-разделах
+  // или уже известный облачный id-mapping для них. Без повода — не шлём
+  // запрос, который до применения 2.4 вернёт 404 в консоль на каждой загрузке.
+  function hasLocalPendingData() {
+    var db = getDb();
+    for (var i = 0; i < CLOUD_PUSH_ORDER_PENDING.length; i++) {
+      var key = CLOUD_PUSH_ORDER_PENDING[i];
+      var arr = db[key];
+      if (Array.isArray(arr) && arr.length) return true;
+    }
+    var map = loadIdMap();
+    for (var j = 0; j < CLOUD_PUSH_ORDER_PENDING.length; j++) {
+      var k2 = CLOUD_PUSH_ORDER_PENDING[j];
+      if (map[k2] && Object.keys(map[k2]).length) return true;
+    }
+    return false;
+  }
+
+  // Ленивая проба таблиц миграции 2.4 (один раз за сессию + кэш в localStorage).
+  async function ensurePendingTables() {
+    if (CLOUD_STATE.pendingChecked) return CLOUD_STATE.pendingEnabled;
+    CLOUD_STATE.pendingChecked = true;
+    var cached = readPendingProbeCache();
+    if (cached && cached.status === "ok") {
+      enablePendingTables();
+      return true;
+    }
+    if (cached && cached.status === "missing") return false;
+    var probe24 = await cloudFetch("palanart_chats?select=id&limit=1").catch(function () { return { ok: false, status: 0 }; });
+    if (probe24.ok) {
+      writePendingProbeCache("ok");
+      enablePendingTables();
+      return true;
+    }
+    writePendingProbeCache("missing");
+    return false;
+  }
+
   var CLOUD_TABLES = {
     profiles: "palanart_profiles",
     leads: "palanart_leads",
@@ -2664,6 +2731,12 @@
 
   async function syncAllToCloud() {
     if (!CLOUD_STATE.enabled) return;
+    // П.6 ревизия: появились локальные данные в pending-разделах, а проба ещё
+    // не делалась — пробуем сейчас (момент появления данных), чтобы сразу
+    // запушить в облако, если таблицы уже созданы.
+    if (!CLOUD_STATE.pendingEnabled && !CLOUD_STATE.pendingChecked && hasLocalPendingData()) {
+      await ensurePendingTables();
+    }
     // П.6: динамический порядок — базовые коллекции + pending (если миграция 2.4 применена).
     var order = CLOUD_PUSH_ORDER.slice();
     if (CLOUD_STATE.pendingEnabled) {
@@ -2784,15 +2857,12 @@
       return CLOUD_STATE;
     }
     if (probe.ok) {
-      // П.6: проба таблиц миграции 2.4. Если они созданы — подключаем
-      // локальные разделы (чаты, релизы, роялти, выплаты, студия, документы,
-      // поддержка) к облаку. Если нет — работаем как раньше, без них.
-      var probe24 = await cloudFetch("palanart_chats?select=id&limit=1").catch(function () { return { ok: false, status: 0 }; });
-      if (probe24.ok) {
-        CLOUD_STATE.pendingEnabled = true;
-        for (var pk in CLOUD_TABLES_PENDING) {
-          if (Object.prototype.hasOwnProperty.call(CLOUD_TABLES_PENDING, pk)) CLOUD_TABLES[pk] = CLOUD_TABLES_PENDING[pk];
-        }
+      // П.6 ревизия: проба таблиц миграции 2.4 — только при наличии повода
+      // (локальные данные в pending-разделах или их облачный id-mapping).
+      // Иначе до применения 2.4 каждая загрузка страницы давала бы лишний
+      // 404-запрос в консоль. Результат пробы кэшируется на 30 минут.
+      if (hasLocalPendingData()) {
+        await ensurePendingTables();
       }
       // Сначала pull (заполняем кеш + id-маппинг), затем push локальных изменений.
       await Promise.all(Object.keys(CLOUD_TABLES).map(function (collectionKey) {
