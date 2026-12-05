@@ -2418,7 +2418,10 @@
       row.videos = Array.isArray(item.videos) ? item.videos : (item.media && item.media.video) || [];
       row.skills = Array.isArray(item.skills) ? item.skills : (Array.isArray(item.serviceFeatures) ? item.serviceFeatures : []);
       row.languages = Array.isArray(item.languages) ? item.languages : [];
-      row.status = item.status || "pending";
+      // П.8: БД check (status in ('pending','published','hidden','blocked'));
+      // локально одобренный профиль имеет status 'approved'. Без маппинга
+      // push в облако падал бы с ошибкой 23514 (not_null_violation/check).
+      row.status = item.status === "approved" ? "published" : (item.status || "pending");
       row.is_vip = !!(item.vip || item.isVip);
       row.vip_until = item.vipUntil || null;
       row.featured = !!item.featured;
@@ -2523,6 +2526,10 @@
     item.id = row.local_id || (item && item.id) || row.id;
     // БД хранит статус доски 'published'; локально это 'approved'.
     if (collection === "boardPosts" && item.status === "published") item.status = "approved";
+    // П.8: профили — то же самое. БД: check (status in ('pending','published',
+    // 'hidden','blocked')); локально каталог фильтрует status === "approved".
+    // Без этого маппинга одобренные облачные анкеты не показывались бы в каталоге.
+    if (collection === "profiles" && item.status === "published") item.status = "approved";
     // Профили: в БД role = роль аккаунта (client/artist/admin),
     // локально role = категория. Восстанавливаем категорию из category.
     if (collection === "profiles") {
