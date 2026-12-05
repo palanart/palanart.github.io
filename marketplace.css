@@ -2607,6 +2607,33 @@ body[data-theme="light"] .category-city-tools {
   border-color: rgba(255, 138, 91, 0.18);
 }
 
+/* П.4: бейдж источника данных. local = только localStorage, cloud = Supabase. */
+.badge.local {
+  background: rgba(120, 120, 130, 0.14);
+  color: var(--muted, #6b7280);
+  border-color: rgba(120, 120, 130, 0.25);
+  font-size: 0.72rem;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+.badge.cloud {
+  background: rgba(93, 209, 194, 0.12);
+  color: var(--accent-2);
+  border-color: rgba(93, 209, 194, 0.2);
+  font-size: 0.72rem;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+[data-theme="dark"] .badge.local {
+  background: rgba(160, 160, 172, 0.12);
+  color: var(--muted, #9ca3af);
+  border-color: rgba(160, 160, 172, 0.28);
+}
+.section-head .src-badge {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 .price {
   font-size: 1.25rem;
   font-weight: 800;
