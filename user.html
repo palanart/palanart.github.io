@@ -152,10 +152,6 @@
               <button class="ghost-btn" type="button" data-user-link="max">MAX</button>
               <button class="ghost-btn" type="button" data-user-link="yandex">Яндекс ID</button>
             </div>
-            <div id="admin-panel-wrap" style="display:none; margin-top:12px;">
-              <a href="admin.html" class="primary-btn">Панель администратора</a>
-              <p class="muted" style="margin-top:6px;">Раздел доступен только администратору (проверка is_admin() на сервере).</p>
-            </div>
             <div class="info-list">
               <div class="info-item">Сохраняйте карточки в избранное и собирайте список подходящих вариантов.</div>
               <div class="info-item">Отправляйте запросы на артистов, релизные сервисы и студийные услуги.</div>
@@ -306,8 +302,10 @@
       };
       return map[status] || status || "Без статуса";
     }
+    // П. 4 аудита UI: поддержка всех типов уведомлений (раньше всё кроме success шло как error).
     function showMessage(text, kind) {
-      byId("cab-message").innerHTML = text ? '<div class="message ' + (kind === "success" ? "success" : "error") + '">' + escapeHtml(text) + '</div>' : "";
+      const k = kind === "success" || kind === "error" || kind === "warning" || kind === "info" ? kind : "info";
+      byId("cab-message").innerHTML = text ? '<div class="message ' + k + '">' + escapeHtml(text) + '</div>' : "";
       if (text) byId("cab-message").scrollIntoView({ block: "center", behavior: "smooth" });
     }
     function renderKpis(user) {
@@ -421,22 +419,14 @@
     }
 
     function renderCabinet() {
+      // Единая навигация админки (п. 2 аудита UI): уведомляем site-common о смене сессии.
+      window.dispatchEvent(new CustomEvent("palanart-auth-changed"));
       const user = MarketplaceStore.getCurrentUser();
       byId("auth-view").style.display = user ? "none" : "grid";
       byId("cabinet-view").style.display = user ? "grid" : "none";
       if (!user) return;
       byId("user-summary").textContent = user.name + " · " + formatCabinetIdentity(user.email, "Клиент") + " · " + (user.city || "город не указан");
 
-      // Пункт 6: кнопка «Панель администратора» — только для администратора (is_admin() на сервере)
-      const adminWrap = byId("admin-panel-wrap");
-      if (adminWrap) {
-        adminWrap.style.display = "none";
-        if (MarketplaceStore && typeof MarketplaceStore.adminRpcIsAdmin === "function") {
-          MarketplaceStore.adminRpcIsAdmin().then(function (isAdmin) {
-            adminWrap.style.display = isAdmin ? "block" : "none";
-          }).catch(function () { adminWrap.style.display = "none"; });
-        }
-      }
       renderKpis(user); renderLeads(user); renderQuotes(user); renderFavorites(user); renderDeals(user); renderBoard(user); renderUserNotifications(user);
       byId("chat-box").innerHTML = '<div class="empty">Выберите кейс слева, чтобы открыть чат и продолжить согласование.</div>';
       if (!byId("user-notifications-read").dataset.bound) {

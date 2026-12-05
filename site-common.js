@@ -92,7 +92,52 @@
     });
   }
 
-  // 4) Плавающая кнопка «Сообщить об ошибке» + форма обращения.
+  // 4) Единая навигация администратора (п. 2 аудита UI):
+  //    ссылка «Панель администратора» в верхнем меню всех страниц.
+  //    Показывается ТОЛЬКО после серверной проверки is_admin() (RPC, SECURITY DEFINER).
+  //    Кнопка инжектится программно — не дублируется в разметке страниц.
+  var adminNavLink = null;
+
+  function injectAdminNavLink() {
+    var nav = document.querySelector("header.topbar nav.nav");
+    if (!nav) return null;
+    adminNavLink = nav.querySelector("a.js-admin-nav");
+    if (!adminNavLink) {
+      adminNavLink = document.createElement("a");
+      adminNavLink.href = "admin.html";
+      adminNavLink.className = "nav-admin-link js-admin-nav";
+      adminNavLink.textContent = "Панель администратора";
+      adminNavLink.hidden = true;
+      var themeBtn = nav.querySelector("#theme-toggle");
+      if (themeBtn) nav.insertBefore(adminNavLink, themeBtn);
+      else nav.appendChild(adminNavLink);
+    }
+    return adminNavLink;
+  }
+
+  function refreshAdminNav() {
+    var link = injectAdminNavLink();
+    if (!link) return;
+    var store = window.MarketplaceStore;
+    if (!store || typeof store.adminRpcIsAdmin !== "function") {
+      link.hidden = true;
+      return;
+    }
+    // Сбрасываем на скрытие до ответа сервера (не показываем раньше времени).
+    link.hidden = true;
+    store.adminRpcIsAdmin().then(function (isAdmin) {
+      link.hidden = !isAdmin;
+    }).catch(function () {
+      link.hidden = true;
+    });
+  }
+
+  window.PalanartAdminNav = { refresh: refreshAdminNav };
+
+  // Повторная проверка после смены сессии (вход/выход/смена аккаунта).
+  window.addEventListener("palanart-auth-changed", function () { refreshAdminNav(); });
+
+  // 5) Плавающая кнопка «Сообщить об ошибке» + форма обращения.
   function buildReportWidget() {
     if (!window.MarketplaceStore) return;
     if (document.getElementById("report-error-fab")) return;
@@ -187,9 +232,13 @@
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", buildReportWidget);
+    document.addEventListener("DOMContentLoaded", function () {
+      buildReportWidget();
+      refreshAdminNav();
+    });
   } else {
     buildReportWidget();
+    refreshAdminNav();
   }
 
   // Flush queued email notifications (no-op until EmailJS keys are configured).

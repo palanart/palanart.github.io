@@ -150,7 +150,6 @@
           <p id="admin-name" class="muted"></p>
         </div>
         <div class="inline-actions">
-          <button id="reset-db" class="ghost-btn" type="button">Очистить базу</button>
           <button id="logout-admin" class="ghost-btn" type="button">Выйти</button>
         </div>
       </div>
@@ -569,7 +568,11 @@
       const map = { promo: "Промо", event: "Событие", launch: "Запуск", other: "Другое" };
       return map[type] || type || "—";
     }
-    function showMessage(target, text, kind) { byId(target).innerHTML = text ? '<div class="message ' + kind + '">' + escapeHtml(text) + '</div>' : ""; }
+    // П. 4 аудита UI: kind по умолчанию — info (раньше без kind получалось class="message undefined").
+    function showMessage(target, text, kind) {
+      const k = kind === "success" || kind === "error" || kind === "warning" || kind === "info" ? kind : "info";
+      byId(target).innerHTML = text ? '<div class="message ' + k + '">' + escapeHtml(text) + '</div>' : "";
+    }
     function fmtDate(value) {
       if (!value) return "—";
       const d = new Date(value);
@@ -670,7 +673,8 @@
     }
 
     function renderAdminExecutive() {
-      const box = byId("admin-executive");
+      // П. 3 аудита UI: id в разметке — admin-executive-grid (был баг: admin-executive).
+      const box = byId("admin-executive-grid");
       if (!box) return;
       const db = MarketplaceStore.getDb();
       const pendingProfiles = adminState.profiles.filter(function (p) { return p.status === "pending"; });
@@ -1199,6 +1203,8 @@
 
     // ---- П. 5: главный рендер — гейт доступа ----
     function renderDashboard() {
+      // Единая навигация админки (п. 2 аудита UI): уведомляем site-common о смене сессии.
+      window.dispatchEvent(new CustomEvent("palanart-auth-changed"));
       const loginView = byId("login-view");
       const dashboardView = byId("dashboard-view");
       const messageTarget = loginView ? "login-message" : "admin-message";
@@ -1276,12 +1282,7 @@
       };
       if (auth && auth.signOut) { auth.signOut().then(done, done); } else { done(); }
     });
-    byId("reset-db").addEventListener("click", function () {
-      if (!window.confirm("Очистить локальную витрину браузера? Рабочая база Supabase НЕ затрагивается.")) return;
-      MarketplaceStore.resetDb();
-      showMessage("admin-message", "Локальная витрина очищена. Рабочая база не изменена.", "success");
-      refreshAdminData();
-    });
+    // П. 5 аудита UI: кнопка «Очистить базу» удалена из рабочего интерфейса.
     byId("settings-form").addEventListener("submit", saveSettingsFromForm);
 
     renderAuthStatus();

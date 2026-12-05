@@ -2719,6 +2719,30 @@
     return { ok: true, rows: Array.isArray(res.body) ? res.body : [] };
   }
 
+  // П. 7 аудита UI: реклама, обращения и доска читаются из Supabase напрямую,
+  // а не из локального кеша. Строки приводятся к локальному формату через fromRow,
+  // чтобы админ-интерфейс (рендер, модерация) получал те же поля, что и раньше.
+  async function adminFetchAds() {
+    const res = await cloudFetch("palanart_ads?select=*&order=created_at.desc&limit=200");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    const rows = (Array.isArray(res.body) ? res.body : []).map(function (row) { return fromRow("ads", row); });
+    return { ok: true, rows: rows };
+  }
+
+  async function adminFetchComplaints() {
+    const res = await cloudFetch("palanart_complaints?select=*&order=created_at.desc&limit=200");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    const rows = (Array.isArray(res.body) ? res.body : []).map(function (row) { return fromRow("complaints", row); });
+    return { ok: true, rows: rows };
+  }
+
+  async function adminFetchBoardPosts() {
+    const res = await cloudFetch("palanart_board_posts?select=*&order=created_at.desc&limit=200");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    const rows = (Array.isArray(res.body) ? res.body : []).map(function (row) { return fromRow("boardPosts", row); });
+    return { ok: true, rows: rows };
+  }
+
   // Настройки: ключевые пары (key -> jsonb value).
   async function adminFetchSettings() {
     const res = await cloudFetch("palanart_settings?select=key,value,updated_at");

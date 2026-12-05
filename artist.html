@@ -858,8 +858,10 @@
       byId("artist-media-preview").innerHTML = items.length ? items.join("") : '<div class="empty">Добавьте фото, изображения, видео или аудио, чтобы собрать сильный публичный профиль.</div>';
       renderPhotoSourcePicker();
     }
+    // П. 4 аудита UI: поддержка всех типов уведомлений (раньше всё кроме success шло как error).
     function showArtistMessage(text, kind) {
-      byId("artist-message").innerHTML = text ? '<div class="message ' + (kind === "success" ? "success" : "error") + '">' + escapeHtml(text) + '</div>' : "";
+      const k = kind === "success" || kind === "error" || kind === "warning" || kind === "info" ? kind : "info";
+      byId("artist-message").innerHTML = text ? '<div class="message ' + k + '">' + escapeHtml(text) + '</div>' : "";
       if (text) byId("artist-message").scrollIntoView({ behavior: "smooth", block: "center" });
     }
     const actionModal = byId("artist-action-modal");
@@ -1436,6 +1438,8 @@
       return raw;
     }
     function renderArtistCabinet() {
+      // Единая навигация админки (п. 2 аудита UI): уведомляем site-common о смене сессии.
+      window.dispatchEvent(new CustomEvent("palanart-auth-changed"));
       const artist = MarketplaceStore.getCurrentArtist();
       byId("artist-auth-view").style.display = artist ? "none" : "grid";
       byId("artist-cabinet-view").style.display = artist ? "grid" : "none";

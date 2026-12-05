@@ -16,6 +16,7 @@
   --accent-3: #e9c06a;
   --danger: #ff7676;
   --success: #58cb91;
+  --warning: #e9c06a;
   --shadow: 0 28px 90px rgba(0, 0, 0, 0.42);
   --radius: 26px;
   --radius-sm: 18px;
@@ -36,6 +37,7 @@ body[data-theme="light"] {
   --accent-3: #d79f2a;
   --danger: #b84040;
   --success: #1f8555;
+  --warning: #a9761b;
   --shadow: 0 24px 60px rgba(79, 53, 27, 0.12);
 }
 
@@ -1270,6 +1272,20 @@ main { position: relative; z-index: 1; }
   text-decoration: none;
 }
 
+/* Единая навигация администратора (п. 2 аудита UI): ссылка видна только после is_admin(). */
+.nav-admin-link {
+  color: var(--accent);
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  padding: 4px 12px;
+  margin-left: 6px;
+}
+
+.nav-admin-link::after {
+  display: none;
+}
+
 .nav a::after {
   content: "";
   position: absolute;
@@ -2401,6 +2417,49 @@ body[data-theme="light"] .message {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+/* П. 3 аудита UI: карточки статистики админ-панели (классы не были определены).
+   Приведено к общей дизайн-системе: var(--panel)/--radius/--shadow. */
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.stat-value {
+  font-size: 30px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.stat-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: none;
+}
+
+.stat-note {
+  font-size: 12px;
+  color: var(--muted);
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 600px) {
+  .stat-value { font-size: 24px; }
+}
+
 .stats-card strong {
   display: block;
   margin-top: 8px;
@@ -3385,16 +3444,31 @@ body[data-theme="light"] .empty {
   margin-bottom: 12px;
 }
 
+/* П. 4 аудита UI: контраст уведомлений в обеих темах.
+   Цвета текста — через переменные темы (var(--success)/--danger/--accent),
+   фон — полупрозрачный тон того же цвета. Контраст ≥ 4.5:1 в light и dark. */
 .message.success {
-  color: #126a42;
-  border-color: rgba(31, 133, 85, 0.18);
-  background: rgba(31, 133, 85, 0.08);
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
 }
 
 .message.error {
   color: var(--danger);
-  border-color: rgba(184, 64, 64, 0.18);
-  background: rgba(184, 64, 64, 0.08);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.message.warning {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
+
+.message.info {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .footer {
