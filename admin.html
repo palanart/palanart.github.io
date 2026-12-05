@@ -1261,6 +1261,8 @@
       if (!adminState.session) {
         loginView.style.display = "grid";
         dashboardView.style.display = "none";
+        const nm0 = byId("admin-name");
+        if (nm0) nm0.textContent = "";
         showMessage(messageTarget, "Войдите через личный кабинет (e-mail или Google) и вернитесь сюда — права проверятся автоматически.", "info");
         return;
       }
