@@ -1726,9 +1726,21 @@
       payload.policies = { deposit: payload.depositPolicy, cancellation: payload.cancellationPolicy, technical: payload.technicalPolicy };
       const result = MarketplaceStore.createOrUpdateArtistProfile(artist.id, payload);
       if (!result.ok) return showArtistMessage(result.message, "error");
-      const mode = MarketplaceStore.getSettings().moderationMode || "auto";
-      showArtistMessage(mode === "auto" ? "Профиль сохранен и опубликован." : "Профиль сохранен и отправлен на модерацию.", "success");
-      renderArtistCabinet();
+      // П.3: успех показываем ТОЛЬКО после фактической записи в Supabase.
+      // Локально профиль уже сохранён; если облако недоступно или RLS
+      // отклонило строку — показываем ошибку, а не «сохранен и опубликован».
+      MarketplaceStore.cloudUpsertItem("profiles", result.profile).then(function (res) {
+        const mode = MarketplaceStore.getSettings().moderationMode || "auto";
+        if (res.ok) {
+          showArtistMessage(mode === "auto" ? "Профиль сохранен и опубликован." : "Профиль сохранен и отправлен на модерацию.", "success");
+        } else {
+          showArtistMessage("Профиль сохранен на этом устройстве, но не дошел до сервера (" + (res.error || res.status) + "). Попробуйте сохранить ещё раз.", "error");
+        }
+        renderArtistCabinet();
+      }).catch(function (err) {
+        showArtistMessage("Не удалось сохранить профиль: " + (err && err.message ? err.message : err), "error");
+        renderArtistCabinet();
+      });
     });
     byId("artist-release-form").addEventListener("submit", function (event) {
       event.preventDefault();

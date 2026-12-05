@@ -132,6 +132,9 @@
 
     document.getElementById("lead-form").addEventListener("submit", function (event) {
       event.preventDefault();
+      const submit = event.target.querySelector('button[type="submit"]') || event.target.querySelector("input[type=submit]");
+      // П.3: защита от двойного клика во время записи в облако.
+      if (submit && submit.disabled) return;
       const payload = Object.fromEntries(new FormData(event.target).entries());
       // Anti-spam: honeypot filled by bots -> silently accept and stop.
       if (payload.website) {
@@ -171,9 +174,25 @@
         return;
       }
 
-      MarketplaceStore.createLead(payload);
-      document.getElementById("lead-message").innerHTML = '<div class="message success">Заявка отправлена. Исполнитель увидит ее в кабинете и сможет прислать предложение.</div>';
-      event.target.reset();
+      const lead = MarketplaceStore.createLead(payload);
+      // П.3: успех показываем ТОЛЬКО после фактической записи в Supabase.
+      // Локальная запись уже сделана (createLead), но если облако недоступно
+      // или RLS отклонило строку — показываем ошибку, а не «отправлена».
+      submit.disabled = true;
+      submit.textContent = "Отправляем…";
+      MarketplaceStore.cloudUpsertItem("leads", lead).then(function (res) {
+        if (res.ok) {
+          document.getElementById("lead-message").innerHTML = '<div class="message success">Заявка отправлена. Исполнитель увидит ее в кабинете и сможет прислать предложение.</div>';
+          event.target.reset();
+        } else {
+          document.getElementById("lead-message").innerHTML = '<div class="message error">Заявка сохранена на этом устройстве, но не дошла до сервера (' + (res.error || res.status) + '). Попробуйте отправить ещё раз или напишите в поддержку.</div>';
+        }
+      }).catch(function (err) {
+        document.getElementById("lead-message").innerHTML = '<div class="message error">Не удалось отправить заявку: ' + (err && err.message ? err.message : err) + '. Попробуйте ещё раз.</div>';
+      }).finally(function () {
+        submit.disabled = false;
+        submit.textContent = mode === "chat" ? "Перейти в чат" : "Отправить заявку";
+      });
     });
   </script>
 </body>

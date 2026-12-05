@@ -653,6 +653,30 @@
         MarketplaceStore.adminFetchBoardPosts().then(function (res) {
           adminState.boardPosts = res.ok ? res.rows : [];
           if (!res.ok) showMessage("admin-message", "Доска: " + (res.error || "ошибка чтения"), "error");
+        }),
+        // П.5: словари (города/категории) подмешиваются из облака,
+        // чтобы все администраторы работали с одним списком.
+        MarketplaceStore.adminFetchDictionaries().then(function (res) {
+          if (!res.ok) return;
+          const db = MarketplaceStore.getDb();
+          const dict = db.dictionaries || (db.dictionaries = {});
+          let changed = false;
+          if (Array.isArray(res.map.cities)) {
+            const have = {};
+            (dict.cities || []).forEach(function (c) { have[String(c).toLowerCase()] = true; });
+            res.map.cities.forEach(function (c) {
+              const v = String(c || "").trim();
+              if (v && !have[v.toLowerCase()]) { (dict.cities = dict.cities || []).push(v); have[v.toLowerCase()] = true; changed = true; }
+            });
+          }
+          if (Array.isArray(res.map.categories)) {
+            const haveId = {};
+            (dict.categories || []).forEach(function (c) { haveId[c.id] = true; });
+            res.map.categories.forEach(function (c) {
+              if (c && c.id && !haveId[c.id]) { (dict.categories = dict.categories || []).push(c); haveId[c.id] = true; changed = true; }
+            });
+          }
+          if (changed) { MarketplaceStore.saveDb(db); renderDictionaries(); }
         })
       ];
       await Promise.all(jobs);
@@ -1158,8 +1182,25 @@
       showMessage("admin-message", "Статус тикета обновлён.", "success");
       refreshAdminData();
     };
-    window.removeCityByName = function (city) { MarketplaceStore.removeCity(city); refreshAdminData(); };
-    window.removeCategoryById = function (id) { if (window.confirm("Удалить категорию? Существующие карточки сохранятся.")) { MarketplaceStore.removeCategory(id); refreshAdminData(); } };
+    window.removeCityByName = function (city) {
+      MarketplaceStore.removeCity(city);
+      refreshAdminData();
+      // П.5: синхронизация удаления в облако.
+      const db = MarketplaceStore.getDb();
+      MarketplaceStore.adminSaveDictionaries(db.dictionaries || {}).then(function (r) {
+        if (!r.ok) showMessage("admin-message", "Город удалён локально, но не дошёл до сервера (" + (r.error || r.status) + ").", "warn");
+      });
+    };
+    window.removeCategoryById = function (id) {
+      if (!window.confirm("Удалить категорию? Существующие карточки сохранятся.")) return;
+      MarketplaceStore.removeCategory(id);
+      refreshAdminData();
+      // П.5: синхронизация удаления в облако.
+      const db = MarketplaceStore.getDb();
+      MarketplaceStore.adminSaveDictionaries(db.dictionaries || {}).then(function (r) {
+        if (!r.ok) showMessage("admin-message", "Категория удалена локально, но не дошла до сервера (" + (r.error || r.status) + ").", "warn");
+      });
+    };
     window.toggleAccountBlocked = function (type, id) {
       const db = MarketplaceStore.getDb();
       const key = type === "artist" ? "artists" : "users";
@@ -1324,6 +1365,39 @@
     });
     // П. 5 аудита UI: кнопка «Очистить базу» удалена из рабочего интерфейса.
     byId("settings-form").addEventListener("submit", saveSettingsFromForm);
+
+    // П.5: добавление городов и категорий — формы раньше были без обработчиков.
+    // После локального изменения синхронизируем словари в облако
+    // (palanart_settings, value jsonb) и перерисовываем список.
+    function syncDictionariesToCloud() {
+      const db = MarketplaceStore.getDb();
+      return MarketplaceStore.adminSaveDictionaries(db.dictionaries || {});
+    }
+    byId("admin-city-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const name = (event.target.querySelector('input[name="city"]') || {}).value || "";
+      const res = MarketplaceStore.addCity(name);
+      if (!res.ok) { showMessage("admin-message", res.message || "Не удалось добавить город.", "error"); return; }
+      syncDictionariesToCloud().then(function (r) {
+        showMessage("admin-message", r.ok ? "Город добавлен и сохранён." : "Город добавлен локально, но не дошёл до сервера (" + (r.error || r.status) + ").", r.ok ? "success" : "warn");
+        renderDictionaries();
+      });
+      event.target.reset();
+    });
+    byId("admin-category-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      const f = event.target;
+      const id = (f.querySelector('input[name="id"]') || {}).value || "";
+      const label = (f.querySelector('input[name="label"]') || {}).value || "";
+      const group = (f.querySelector('input[name="group"]') || {}).value || "";
+      const res = MarketplaceStore.addCategory(id, label, group);
+      if (!res.ok) { showMessage("admin-message", res.message || "Не удалось добавить категорию.", "error"); return; }
+      syncDictionariesToCloud().then(function (r) {
+        showMessage("admin-message", r.ok ? "Категория добавлена и сохранена." : "Категория добавлена локально, но не дошла до сервера (" + (r.error || r.status) + ").", r.ok ? "success" : "warn");
+        renderDictionaries();
+      });
+      f.reset();
+    });
 
     // П.7: форма создания рекламного объявления (кнопка «Опубликовать» была без обработчика).
     // Запись идёт напрямую в Supabase (adminCreateAd) — без локального кеша.

@@ -1436,7 +1436,9 @@
       cloudFetch("rpc/add_board_reply", {
         method: "POST",
         headers: Object.assign(cloudAuthHeaders(), { "Prefer": "return=minimal" }),
-        body: JSON.stringify({ post_id: postId, name: reply.name, message: reply.message })
+        // Ревизия 2: имя автора — reply.authorName (reply.name не существует —
+        // было undefined, и в облако уходило 'Гость' даже у именованных авторов).
+        body: JSON.stringify({ post_id: postId, name: reply.authorName || "Гость", message: reply.message })
       }).catch(function () {});
     }
     return { ok: true, post: post, reply: reply };
@@ -2221,11 +2223,26 @@
   // Маппинг local_id (строковый id приложения) -> uuid облака хранится в
   // localStorage, чтобы связывать FK (profile_id, lead_id, customer_user_id).
 
-  var CLOUD_STATE = { ready: null, enabled: false, lastError: "" };
+  var CLOUD_STATE = { ready: null, enabled: false, lastError: "", missingTables: {} };
   var CLOUD_SYNC_DEBOUNCE = null;
   var CLOUD_IDMAP_KEY = "palanart_cloud_id_map_v1";
   // Порядок push важен: сначала родители (profiles), потом дети (leads/quotes/...).
   var CLOUD_PUSH_ORDER = ["profiles", "leads", "quotes", "deals", "reviews", "boardPosts", "ads", "complaints", "notifications"];
+
+  // П.6: разделы, подключаемые к Supabase миграцией 2.4.
+  // Активируются ТОЛЬКО после применения миграции 2.4 (проба в initCloudSync).
+  // До этого они не участвуют в синхронизации — работающее поведение не меняется.
+  var CLOUD_TABLES_PENDING = {
+    chats: "palanart_chats",
+    releases: "palanart_releases",
+    royaltyReports: "palanart_royalty_reports",
+    ledgerEntries: "palanart_ledger_entries",
+    payoutRequests: "palanart_payout_requests",
+    studioBookings: "palanart_studio_bookings",
+    documents: "palanart_documents",
+    tickets: "palanart_tickets"
+  };
+  var CLOUD_PUSH_ORDER_PENDING = ["chats", "releases", "royaltyReports", "ledgerEntries", "payoutRequests", "studioBookings", "documents", "tickets"];
   var CLOUD_TABLES = {
     profiles: "palanart_profiles",
     leads: "palanart_leads",
@@ -2618,7 +2635,10 @@
       body: JSON.stringify(payload)
     });
     if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
-      CLOUD_STATE.enabled = false;
+      // П.6: таблица отсутствует — помечаем ЕЁ (per-table), а не отключаем
+      // синхронизацию целиком. Иначе одна неприменённая миграция ломала бы
+      // запись всех остальных коллекций.
+      CLOUD_STATE.missingTables[table] = true;
       CLOUD_STATE.lastError = "table-missing:" + table;
       return;
     }
@@ -2626,15 +2646,58 @@
       result.body.forEach(function (row) {
         if (row && row.local_id && row.id) rememberCloudId(collectionKey, row.local_id, row.id);
       });
+      // П.4: метка успешной записи в облако. Используется при следующем pull,
+      // чтобы отличать «ещё не пушилось» от «было в облаке, но там удалили».
+      // Помечаем ТОЛЬКО записи, вошедшие в payload (профиль без auth uid не
+      // пушится — его не помечаем, чтобы pull его не удалил).
+      const pushedLocalIds = {};
+      payload.forEach(function (r) { if (r && r.local_id) pushedLocalIds[r.local_id] = true; });
+      const syncedAt = new Date().toISOString();
+      (db[collectionKey] || []).forEach(function (item) {
+        if (item && item.id && pushedLocalIds[item.id]) item._cloudSyncedAt = syncedAt;
+      });
+      // Прямая запись без saveDb: saveDb вызывает scheduleCloudSync,
+      // что дало бы бесконечный цикл повторных синков.
+      try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (error) { /* quota */ }
     }
   }
 
   async function syncAllToCloud() {
     if (!CLOUD_STATE.enabled) return;
-    for (let i = 0; i < CLOUD_PUSH_ORDER.length; i++) {
-      const key = CLOUD_PUSH_ORDER[i];
-      await syncCollectionToCloud(key).catch(function () {});
+    // П.6: динамический порядок — базовые коллекции + pending (если миграция 2.4 применена).
+    var order = CLOUD_PUSH_ORDER.slice();
+    if (CLOUD_STATE.pendingEnabled) {
+      for (var i = 0; i < CLOUD_PUSH_ORDER_PENDING.length; i++) order.push(CLOUD_PUSH_ORDER_PENDING[i]);
+    }
+    for (var j = 0; j < order.length; j++) {
+      await syncCollectionToCloud(order[j]).catch(function () {});
       if (!CLOUD_STATE.enabled) break;
+    }
+  }
+
+  // П.3: синхронная запись ОДНОЙ записи в облако с проверкой результата.
+  // Возвращает { ok: true } (включая «облако выключено» — локальная модель)
+  // или { ok: false, status, error } — UI обязан показать ошибку, а не успех.
+  async function cloudUpsertItem(collectionKey, item) {
+    if (!CLOUD_STATE.enabled) return { ok: true, skipped: "cloud-disabled" };
+    const table = CLOUD_TABLES[collectionKey];
+    if (!table) return { ok: true, skipped: "no-table" };
+    if (!item || !item.id) return { ok: false, status: 0, error: "нет идентификатора записи" };
+    try {
+      const row = toRow(collectionKey, item, getDb());
+      const result = await cloudFetch(table + "?on_conflict=local_id", {
+        method: "POST",
+        headers: Object.assign(cloudAuthHeaders(), { Prefer: "resolution=merge-duplicates,return=minimal" }),
+        body: JSON.stringify(row)
+      });
+      if (result.ok) {
+        rememberCloudId(collectionKey, item.id, row.id);
+        return { ok: true };
+      }
+      const msg = (result.body && (result.body.message || result.body.msg || result.body.hint)) || ("HTTP " + result.status);
+      return { ok: false, status: result.status, error: msg };
+    } catch (error) {
+      return { ok: false, status: 0, error: String((error && error.message) || error) };
     }
   }
 
@@ -2665,6 +2728,10 @@
     const local = db[collectionKey];
     if (!Array.isArray(local)) return false;
     let changed = false;
+    const cloudLocalIds = {};
+    rows.forEach(function (row) {
+      if (row && row.local_id) cloudLocalIds[row.local_id] = true;
+    });
     rows.forEach(function (row) {
       if (!row || !row.local_id) return;
       rememberCloudId(collectionKey, row.local_id, row.id);
@@ -2681,6 +2748,23 @@
         }
       }
     });
+    // П.4: устаревшие локальные записи, которых больше нет в облаке, удаляем,
+    // чтобы следующий push не «воскресил» удалённую в Supabase строку.
+    // Удаляем ТОЛЬКО записи, которые ранее успешно записывались в облако
+    // (_cloudSyncedAt) и не менялись локально после этого. Новые локальные
+    // записи (ещё не пушились) не трогаем. Если облако вернуло максимальную
+    // страницу (1000 строк) — не удаляем: список может быть неполным.
+    if (rows.length < 1000) {
+      for (let i = local.length - 1; i >= 0; i--) {
+        const item = local[i];
+        if (!item || !item.id || cloudLocalIds[item.id]) continue;
+        if (!item._cloudSyncedAt) continue;
+        const editedAfterSync = new Date(item.updatedAt || item.createdAt || 0).getTime() > new Date(item._cloudSyncedAt).getTime();
+        if (editedAfterSync) continue;
+        local.splice(i, 1);
+        changed = true;
+      }
+    }
     return changed;
   }
 
@@ -2700,6 +2784,16 @@
       return CLOUD_STATE;
     }
     if (probe.ok) {
+      // П.6: проба таблиц миграции 2.4. Если они созданы — подключаем
+      // локальные разделы (чаты, релизы, роялти, выплаты, студия, документы,
+      // поддержка) к облаку. Если нет — работаем как раньше, без них.
+      var probe24 = await cloudFetch("palanart_chats?select=id&limit=1").catch(function () { return { ok: false, status: 0 }; });
+      if (probe24.ok) {
+        CLOUD_STATE.pendingEnabled = true;
+        for (var pk in CLOUD_TABLES_PENDING) {
+          if (Object.prototype.hasOwnProperty.call(CLOUD_TABLES_PENDING, pk)) CLOUD_TABLES[pk] = CLOUD_TABLES_PENDING[pk];
+        }
+      }
       // Сначала pull (заполняем кеш + id-маппинг), затем push локальных изменений.
       await Promise.all(Object.keys(CLOUD_TABLES).map(function (collectionKey) {
         return pullCollectionFromCloud(collectionKey).then(function (rows) {
@@ -3028,6 +3122,28 @@
     return { ok: true };
   }
 
+  // П.5: словари (города/категории) синхронизируются с облаком через
+  // существующую таблицу palanart_settings (value jsonb) — без изменения схемы.
+  async function adminFetchDictionaries() {
+    const res = await cloudFetch("palanart_settings?key=in.(dictionaries_cities,dictionaries_categories)");
+    if (!res.ok) return { ok: false, status: res.status, error: res.body && (res.body.message || res.body.msg) };
+    const map = {};
+    (Array.isArray(res.body) ? res.body : []).forEach(function (row) {
+      if (row && row.key === "dictionaries_cities" && Array.isArray(row.value)) map.cities = row.value;
+      if (row && row.key === "dictionaries_categories" && Array.isArray(row.value)) map.categories = row.value;
+    });
+    return { ok: true, map: map };
+  }
+  async function adminSaveDictionaries(dictionaries) {
+    const cities = (dictionaries && dictionaries.cities) || [];
+    const categories = (dictionaries && dictionaries.categories) || [];
+    const r1 = await adminSaveSetting("dictionaries_cities", cities);
+    if (!r1.ok) return r1;
+    const r2 = await adminSaveSetting("dictionaries_categories", categories);
+    if (!r2.ok) return r2;
+    return { ok: true };
+  }
+
   // Журнал административных действий (п. 60 ТЗ).
   async function adminLogAction(action, entity, entityId, details) {
     const res = await cloudFetch("palanart_admin_actions", {
@@ -3213,6 +3329,9 @@
     adminSetBoardPostExpiry: adminSetBoardPostExpiry,
     adminFetchSettings: adminFetchSettings,
     adminSaveSetting: adminSaveSetting,
+    adminFetchDictionaries: adminFetchDictionaries,
+    adminSaveDictionaries: adminSaveDictionaries,
+    cloudUpsertItem: cloudUpsertItem,
     adminLogAction: adminLogAction,
     adminFetchActions: adminFetchActions
   };
