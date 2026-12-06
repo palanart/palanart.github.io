@@ -2798,38 +2798,45 @@
   //   complete === true — увидели всю таблицу (последняя страница < 1000),
   //                      можно удалять устаревшие локальные записи
   async function pullCollectionFromCloud(collectionKey) {
-    if (!CLOUD_STATE.enabled) return { rows: null, complete: false };
+    // uid сессии на момент НАЧАЛА запроса: если во время запроса аккаунт
+    // сменился, mergeCloudRows отклонит весь ответ (pullUid !== живая сессия).
+    const pullUid = currentAuthUid();
+    if (!CLOUD_STATE.enabled) return { rows: null, complete: false, pullUid: pullUid };
     const table = CLOUD_PULL_TABLES[collectionKey] || CLOUD_TABLES[collectionKey];
-    if (!table) return { rows: null, complete: false };
+    if (!table) return { rows: null, complete: false, pullUid: pullUid };
     const PAGE = 1000;
     const MAX_PAGES = 10;
     const all = [];
     for (let page = 0; page < MAX_PAGES; page++) {
       const result = await cloudFetch(table + "?select=*&limit=" + PAGE + "&offset=" + (page * PAGE));
-      if (!result.ok) return { rows: null, complete: false };
+      if (!result.ok) return { rows: null, complete: false, pullUid: pullUid };
       const batch = Array.isArray(result.body) ? result.body : null;
-      if (!batch) return { rows: null, complete: false };
+      if (!batch) return { rows: null, complete: false, pullUid: pullUid };
       all.push.apply(all, batch);
-      if (batch.length < PAGE) return { rows: all, complete: true };
+      if (batch.length < PAGE) return { rows: all, complete: true, pullUid: pullUid };
     }
     // Достигли лимита страниц — список может быть неполным, устаревшие не удаляем
-    return { rows: all, complete: false };
+    return { rows: all, complete: false, pullUid: pullUid };
   }
 
   // Зад.2: слияние облачных строк в локальный кеш.
-  // pull = { rows, complete } из pullCollectionFromCloud.
+  // pull = { rows, complete, pullUid } из pullCollectionFromCloud.
   //   rows === null → ошибка запроса, изменений нет.
-  //   rows === []   → облако пустое: ничего не сливаем, но (если complete)
-  //                   удаляем устаревшие локальные записи.
-  // Удаление «удалённых в облаке» записей — ТОЛЬКО если:
-  //   1) complete === true (увидели всю таблицу, а не частичную страницу);
-  //   2) запись ранее успешно пушилась (_cloudSyncedAt);
-  //   3) не редактировалась локально после пуша;
-  //   4) синхронизирована ТЕКУЩИМ аккаунтом (_cloudSyncedBy === currentUserId)
-  //      либо это legacy-запись без этой метки — защита от потери данных
-  //      чужого аккаунта при смене пользователя на том же браузере.
+  //   pullUid !== текущая сессия → аккаунт сменился во время запроса,
+  //                                весь ответ отклоняется (без частичного
+  //                                слияния). Проверяется ЖИВАЯ сессия через
+  //                                currentAuthUid(), а не кэшированный
+  //                                CLOUD_STATE.currentUserId.
+  // Слияние — только upsert: добавляет новые строки из облака и обновляет
+  // существующие, если remoteTime > localTime. Записи, отсутствующие в ответе
+  // Supabase, НЕ удаляются: отсутствие в ответе не является доказательством
+  // удаления (RLS может скрывать строки, а ответ может быть неполным).
   function mergeCloudRows(db, collectionKey, pull) {
     if (!pull || pull.rows === null) return false;
+    // Смена аккаунта во время запроса: ответ получен для другой сессии —
+    // отклоняем его целиком. (pull без pullUid — внешние/тестовые вызовы —
+    // проверяются как раньше.)
+    if (pull.pullUid !== undefined && pull.pullUid !== currentAuthUid()) return false;
     const rows = pull.rows;
     const local = db[collectionKey];
     if (!Array.isArray(local)) return false;

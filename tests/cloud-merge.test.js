@@ -155,6 +155,32 @@ function row(localId, id, updatedAt) {
   M.mergeCloudRows(db, "leads", { rows: [row("u1", "id-u1", "2026-01-09T00:00:00Z")], complete: true });
   check("T8 обновление: remote новее — запись заменена", db.leads[0].name === "n-u1");
 
+  console.log("== Зад.2: смена аккаунта во время запроса ==");
+
+  // T9: ответ, полученный для сессии user-A, не должен попасть в merge,
+  //     если во время запроса аккаунт сменился на user-B. Проверка идёт по
+  //     ЖИВОЙ сессии (localStorage), а не по CLOUD_STATE.currentUserId.
+  const SESSION_KEY = "palan_marketplace_session_v3";
+  store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uA", authUserId: "user-A" });
+  db.deals = [
+    { id: "d1", name: "d1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
+  ];
+  tableResponses["palanart_deals"] = (offset) => ({
+    ok: true, status: 200, json: async () => [row("dX", "id-dX", "2026-01-09T00:00:00Z")]
+  });
+  let pull9 = await M.pullCollectionFromCloud("deals");
+  check("T9 pull несёт pullUid сессии на момент запроса", pull9.pullUid === "user-A", "pullUid=" + pull9.pullUid);
+  // Смена аккаунта ВО ВРЕМЯ запроса: после начала pull, до merge.
+  store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uB", authUserId: "user-B" });
+  const dealsBefore = JSON.stringify(db.deals);
+  const changed9 = M.mergeCloudRows(db, "deals", pull9);
+  check("T9 смена аккаунта: ответ отклонён целиком (changed=false)", changed9 === false);
+  check("T9 смена аккаунта: локальные данные не изменены", JSON.stringify(db.deals) === dealsBefore);
+  // Контроль: тот же самый ответ при совпадающей сессии сливается.
+  store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uA", authUserId: "user-A" });
+  M.mergeCloudRows(db, "deals", pull9);
+  check("T9 контроль: при совпадении сессии ответ сливается", db.deals.some(x => x.id === "dX"));
+
   console.log("\nИТОГО Зад.2: " + passed + " passed, " + failed + " failed");
   process.exit(failed ? 1 : 0);
 })().catch(function (e) { console.error("ОШИБКА ТЕСТА:", e); process.exit(2); });
