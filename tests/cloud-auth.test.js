@@ -7,7 +7,7 @@ const path = require("node:path");
 async function checkSession(value, expected) {
   const calls = [];
   const storage = new Map();
-  if (value !== null) storage.set("sb-oimwiyncaxffcijqtmzf-auth-token", value);
+  if (value !== null) storage.set("sb-example-auth-token", value);
   const context = {
     console, URL, Date, setTimeout, clearTimeout,
     location: { hostname: "localhost", protocol: "http:" },
