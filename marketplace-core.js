@@ -2834,10 +2834,6 @@
     const local = db[collectionKey];
     if (!Array.isArray(local)) return false;
     let changed = false;
-    const cloudLocalIds = {};
-    rows.forEach(function (row) {
-      if (row && row.local_id) cloudLocalIds[row.local_id] = true;
-    });
     rows.forEach(function (row) {
       if (!row || !row.local_id) return;
       rememberCloudId(collectionKey, row.local_id, row.id);
@@ -2854,23 +2850,10 @@
         }
       }
     });
-    // Устаревшие локальные записи, которых больше нет в облаке, удаляем, чтобы
-    // следующий push не «воскресил» удалённую в Supabase строку.
-    if (pull.complete) {
-      const currentUid = CLOUD_STATE.currentUserId;
-      for (let i = local.length - 1; i >= 0; i--) {
-        const item = local[i];
-        if (!item || !item.id || cloudLocalIds[item.id]) continue;
-        if (!item._cloudSyncedAt) continue;
-        const editedAfterSync = new Date(item.updatedAt || item.createdAt || 0).getTime() > new Date(item._cloudSyncedAt).getTime();
-        if (editedAfterSync) continue;
-        // Смена аккаунта: не удаляем запись, синхронизированную другим
-        // аккаунтом (legacy-записи без _cloudSyncedBy не защищены).
-        if (item._cloudSyncedBy && currentUid && item._cloudSyncedBy !== currentUid) continue;
-        local.splice(i, 1);
-        changed = true;
-      }
-    }
+    // Записи, отсутствующие в ответе Supabase, НЕ удаляем: отсутствие в ответе
+    // не является доказательством удаления (RLS может скрывать строки, а ответ
+    // может быть неполным). Локальные записи сохраняются; удаление происходит
+    // только по явной операции пользователя, а не по отсутствию в pull.
     return changed;
   }
 

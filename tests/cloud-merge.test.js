@@ -1,6 +1,8 @@
 /* Зад.2 — юнит-тесты mergeCloudRows / pullCollectionFromCloud (Node).
  * Проверяют: пагинацию, пустой облачный результат, смену аккаунта,
- * удалённые в облаке записи, защиту от восстановления удалённых данных.
+ * сохранение локальных записей при их отсутствии в ответе Supabase
+ * (отсутствие в ответе НЕ является доказательством удаления: RLS может
+ * скрывать строки, а ответ может быть неполным).
  */
 "use strict";
 
@@ -113,24 +115,28 @@ function row(localId, id, updatedAt) {
   ];
 
   // T4: облако ПУСТО (complete=true), текущий аккаунт user-A.
-  // Удаляются: synced-clean (своё, чистое) и legacy (без метки аккаунта).
-  // Остаются: synced-edited (редактировалось после пуша), local-new (не пушилось),
-  //           other-account (синхронизировано другим аккаунтом).
+  // Отсутствие в ответе НЕ доказательство удаления — все локальные записи
+  // сохраняются, включая legacy (без метки владельца) и чужой аккаунт.
   M.cloudState.currentUserId = "user-A";
   M.mergeCloudRows(db, "leads", { rows: [], complete: true });
   const ids4 = db.leads.map(x => x.id).sort();
-  check("T4 пустое облако: удалены synced-clean и legacy", !ids4.includes("synced-clean") && !ids4.includes("legacy"), ids4.join(","));
-  check("T4 пустое облако: осталась edited (редактировалась после пуша)", ids4.includes("synced-edited"));
-  check("T4 пустое облако: осталась local-new (ещё не пушилась)", ids4.includes("local-new"));
-  check("T4 смена аккаунта: осталась other-account (чужая)", ids4.includes("other-account"));
+  check("T4 пустое облако: все 5 записей сохранены", db.leads.length === 5, ids4.join(","));
+  check("T4 пустое облако: сохранена legacy (без метки владельца)", ids4.includes("legacy"));
+  check("T4 пустое облако: сохранена other-account (чужая)", ids4.includes("other-account"));
+  check("T4 пустое облако: сохранена synced-clean", ids4.includes("synced-clean"));
+  check("T4 пустое облако: сохранена local-new (ещё не пушилась)", ids4.includes("local-new"));
 
-  // T5: облако вернуло ОДНУ запись (complete=true) — остальные удаляются по тем же правилам.
+  // T5: облако вернуло ОДНУ запись (complete=true). 'keep' обновляется из
+  //     облака (remote новее), а 'gone' (отсутствует в ответе) сохраняется —
+  //     отсутствие в ответе не является доказательством удаления.
   db.leads = [
     { id: "keep", name: "k", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", _cloudSyncedAt: "2026-01-02T00:00:00Z", _cloudSyncedBy: "user-A" },
     { id: "gone", name: "g", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", _cloudSyncedAt: "2026-01-02T00:00:00Z", _cloudSyncedBy: "user-A" }
   ];
   M.mergeCloudRows(db, "leads", { rows: [row("keep", "id-keep", "2026-01-03T00:00:00Z")], complete: true });
-  check("T5 частичный результат: 'keep' обновлён из облака", db.leads.length === 1 && db.leads[0].id === "keep");
+  const ids5 = db.leads.map(x => x.id).sort();
+  check("T5 'keep' обновлён из облака (remote новее)", db.leads.some(x => x.id === "keep" && x.name === "n-keep"));
+  check("T5 'gone' сохранена (отсутствие в ответе ≠ удаление)", ids5.includes("gone") && db.leads.length === 2, ids5.join(","));
 
   // T6: complete=false (неполная страница) — ничего не удаляется.
   db.leads = [
