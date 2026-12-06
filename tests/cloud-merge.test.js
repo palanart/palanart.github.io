@@ -1,8 +1,9 @@
-/* Зад.2 — юнит-тесты mergeCloudRows / pullCollectionFromCloud (Node).
- * Проверяют: пагинацию, пустой облачный результат, смену аккаунта,
- * сохранение локальных записей при их отсутствии в ответе Supabase
- * (отсутствие в ответе НЕ является доказательством удаления: RLS может
- * скрывать строки, а ответ может быть неполным).
+/* Зад.2 / Зад.2.1.2 — юнит-тесты mergeCloudRows / pullCollectionFromCloud (Node).
+ * Проверяют: КУРСОРНУЮ пагинацию по уникальному id (order=id.asc + id=gt.<курсор>),
+ * пустой облачный результат, смену аккаунта (включая смену НА СТРАНИЦЕ —
+ * контроль сессии на каждой странице), сохранение локальных записей при их
+ * отсутствии в ответе Supabase (отсутствие в ответе НЕ является доказательством
+ * удаления: RLS может скрывать строки, а ответ может быть неполным).
  */
 "use strict";
 
@@ -28,18 +29,28 @@ else if (!global.crypto.subtle) global.crypto.subtle = webcrypto.subtle;
 // Конфиг облака (мок-домен) — до загрузки core, чтобы cloudConfig его увидел.
 window.PalanartAuthConfig = { supabaseUrl: "https://mock.supabase.test", supabaseAnonKey: "mock-key" };
 
-// ---- fetch mock: отвечает по таблице из URL ----
+// ---- fetch mock: отвечает по таблице из URL (курсорная пагинация) ----
 let fetchLog = [];
-let tableResponses = {}; // tableName -> fn(offset) -> {status, body}
+let tableResponses = {}; // tableName -> fn(cursor|null) -> {status, body}
 global.fetch = async function (url, init) {
   const m = String(url).match(/\/rest\/v1\/([a-z_]+)/);
   const table = m ? m[1] : "unknown";
-  const offset = /offset=(\d+)/.exec(String(url));
-  fetchLog.push({ table: table, method: (init && init.method) || "GET", offset: offset ? +offset[1] : 0 });
+  const cm = /id=gt\.([^&]*)/.exec(String(url));
+  const cursor = cm ? decodeURIComponent(cm[1]) : null;
+  fetchLog.push({ table: table, method: (init && init.method) || "GET", cursor: cursor });
   const handler = tableResponses[table];
   if (!handler) return { ok: true, status: 200, json: async () => [] };
-  return handler(offset ? +offset[1] : 0, init);
+  return handler(cursor, init);
 };
+
+// Эмуляция PostgREST: order=id.asc + id=gt.<курсор>, limit 1000.
+// id сравниваются как строки (как uuid) — то же поведение, что и в БД.
+// ВСЕ страницы отдаются в сортировке по id (как order=id.asc в PostgREST).
+function pageOf(rows, cursor) {
+  const sorted = rows.slice().sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
+  const filtered = cursor ? sorted.filter(r => r.id > cursor) : sorted;
+  return filtered.slice(0, 1000);
+}
 
 const src = fs.readFileSync(path.join(__dirname, "..", "marketplace-core.js"), "utf8");
 eval(src);
@@ -56,30 +67,35 @@ function row(localId, id, updatedAt) {
 }
 
 (async function main() {
-  console.log("== Зад.2: pullCollectionFromCloud — пагинация ==");
+  console.log("== Зад.2.1.2: pullCollectionFromCloud — курсорная пагинация ==");
 
-  // T1: 1000 + 500 = 1500 строк, complete=true, обе страницы прочитаны.
+  // T1: 1000 + 500 = 1500 строк, complete=true, обе страницы прочитаны;
+  //     2-й запрос несёт курсор id=gt.<id последней строки 1-й страницы>.
   const big = [];
   for (let i = 0; i < 1500; i++) big.push(row("L" + i, "id-" + i));
-  tableResponses["palanart_leads"] = (offset) => ({
-    ok: true, status: 200, json: async () => big.slice(offset, offset + 1000)
+  tableResponses["palanart_leads"] = (cursor) => ({
+    ok: true, status: 200, json: async () => pageOf(big, cursor)
   });
   // Ждём завершения фонового syncAllToCloud (от init при загрузке), чтобы он
   // не мешал замеру запросов.
   await new Promise(r => setTimeout(r, 300));
   fetchLog = [];
   let pull = await M.pullCollectionFromCloud("leads");
-  const t1gets = fetchLog.filter(f => f.table === "palanart_leads" && f.method === "GET").length;
-  check("T1 пагинация: прочитаны обе страницы", t1gets === 2, "GET-запросов=" + t1gets);
-  check("T1 пагинация: 1500 строк", pull.rows.length === 1500, "rows=" + pull.rows.length);
-  check("T1 пагинация: complete=true", pull.complete === true);
+  const t1gets = fetchLog.filter(f => f.table === "palanart_leads" && f.method === "GET");
+  check("T1 курсор: прочитаны обе страницы", t1gets.length === 2, "GET-запросов=" + t1gets.length);
+  check("T1 курсор: 1-й запрос без фильтра, 2-й с id=gt.<курсор>",
+    t1gets[0] && t1gets[0].cursor === null && t1gets[1] && typeof t1gets[1].cursor === "string" && t1gets[1].cursor.length > 0,
+    JSON.stringify(t1gets.map(f => f.cursor)));
+  check("T1 курсор: 1500 строк", pull.rows.length === 1500, "rows=" + pull.rows.length);
+  check("T1 курсор: без дублей", new Set(pull.rows.map(r => r.id)).size === 1500);
+  check("T1 курсор: complete=true", pull.complete === true);
 
   // T2: ровно 1000 строк — допрашивается 2-я (пустая) страница, после чего
   //     complete=true (таблица целиком прочитана).
   const exactly = [];
   for (let i = 0; i < 1000; i++) exactly.push(row("E" + i, "id-e" + i));
-  tableResponses["palanart_quotes"] = (offset) => ({
-    ok: true, status: 200, json: async () => exactly.slice(offset, offset + 1000)
+  tableResponses["palanart_quotes"] = (cursor) => ({
+    ok: true, status: 200, json: async () => pageOf(exactly, cursor)
   });
   fetchLog = [];
   pull = await M.pullCollectionFromCloud("quotes");
@@ -91,8 +107,8 @@ function row(localId, id, updatedAt) {
   //      неполным (есть ещё), complete=false; устаревшие удалять нельзя.
   const tenk = [];
   for (let i = 0; i < 10000; i++) tenk.push(row("T" + i, "id-t" + i));
-  tableResponses["palanart_deals"] = (offset) => ({
-    ok: true, status: 200, json: async () => tenk.slice(offset, offset + 1000)
+  tableResponses["palanart_deals"] = (cursor) => ({
+    ok: true, status: 200, json: async () => pageOf(tenk, cursor)
   });
   pull = await M.pullCollectionFromCloud("deals");
   check("T2b 10000 строк: complete=false (неполный список)", pull.rows.length === 10000 && pull.complete === false);
@@ -155,17 +171,46 @@ function row(localId, id, updatedAt) {
   M.mergeCloudRows(db, "leads", { rows: [row("u1", "id-u1", "2026-01-09T00:00:00Z")], complete: true });
   check("T8 обновление: remote новее — запись заменена", db.leads[0].name === "n-u1");
 
+  console.log("== Зад.2.1.2: контроль сессии на каждой странице ==");
+
+  // T10: аккаунт сменился ПОСЛЕ 1-й страницы — pull abort'ится (rows=null):
+  //      2-я страница не запрашивается уже под новой сессией, строки чужой
+  //      сессии не попадают в кеш.
+  const SESSION_KEY = "palan_marketplace_session_v3";
+  store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uA", authUserId: "user-A" });
+  const multi = [];
+  for (let i = 0; i < 1500; i++) multi.push(row("M" + i, "id-m" + i));
+  let pageCalls = 0;
+  let switched = false;
+  tableResponses["palanart_deals"] = (cursor) => {
+    pageCalls++;
+    // Смена аккаунта ОДИН РАЗ — во время запроса 2-й страницы.
+    if (cursor && !switched) {
+      switched = true;
+      store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uB", authUserId: "user-B" });
+    }
+    return { ok: true, status: 200, json: async () => pageOf(multi, cursor) };
+  };
+  let pull10 = await M.pullCollectionFromCloud("deals");
+  check("T10 смена сессии на 2-й странице: rows=null (abort)", pull10.rows === null && pull10.complete === false);
+  check("T10 смена сессии: ответ 2-й страницы отброшен (не сливается)", pageCalls === 2, "calls=" + pageCalls);
+  // Контроль: при неизменной сессии та же таблица читается целиком.
+  store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uA", authUserId: "user-A" });
+  pageCalls = 0;
+  pull10 = await M.pullCollectionFromCloud("deals");
+  check("T10 контроль: неизменная сессия — 1500 строк, complete=true",
+    pull10.rows.length === 1500 && pull10.complete === true, "rows=" + (pull10.rows ? pull10.rows.length : pull10.rows));
+
   console.log("== Зад.2: смена аккаунта во время запроса ==");
 
   // T9: ответ, полученный для сессии user-A, не должен попасть в merge,
   //     если во время запроса аккаунт сменился на user-B. Проверка идёт по
   //     ЖИВОЙ сессии (localStorage), а не по CLOUD_STATE.currentUserId.
-  const SESSION_KEY = "palan_marketplace_session_v3";
   store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uA", authUserId: "user-A" });
   db.deals = [
     { id: "d1", name: "d1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
   ];
-  tableResponses["palanart_deals"] = (offset) => ({
+  tableResponses["palanart_deals"] = (cursor) => ({
     ok: true, status: 200, json: async () => [row("dX", "id-dX", "2026-01-09T00:00:00Z")]
   });
   let pull9 = await M.pullCollectionFromCloud("deals");

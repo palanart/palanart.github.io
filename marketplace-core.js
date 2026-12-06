@@ -2791,9 +2791,14 @@
   // только опубликованные карточки, без phone/email. Прямая таблица
   // доступна владельцу/админу (свои данные), анониму — только view.
   var CLOUD_PULL_TABLES = { profiles: "palanart_profiles_public" };
-  // Зад.2: вычитываем ВСЕ страницы (1000/стр., до 10 страниц = 10k строк).
+  // Зад.2 / Зад.2.1.2: вычитываем ВСЕ страницы (1000/стр., до 10 страниц = 10k строк)
+  // КУРСОРНОЙ пагинацией по уникальному id (order=id.asc + id=gt.<курсор>),
+  // а не offset-пагинацией: при записи/удалении строк между страницами offset
+  // сдвигает окно (строки пропускаются или дублируются), курсор по стабильному
+  // первичному ключу этого не даёт.
   // Возвращаем { rows, complete }:
-  //   rows === null  — ошибка запроса (сеть/404/не-массив): локальные данные не трогаем
+  //   rows === null  — ошибка запроса (сеть/404/не-массив) ИЛИ смена авторизованной
+  //                    сессии на одной из страниц: локальные данные не трогаем
   //   rows === []    — облако пустое (все записи удалены) — легитимный результат
   //   complete === true — увидели всю таблицу (последняя страница < 1000),
   //                      можно удалять устаревшие локальные записи
@@ -2807,13 +2812,26 @@
     const PAGE = 1000;
     const MAX_PAGES = 10;
     const all = [];
+    let cursor = null; // id последней строки предыдущей страницы
     for (let page = 0; page < MAX_PAGES; page++) {
-      const result = await cloudFetch(table + "?select=*&limit=" + PAGE + "&offset=" + (page * PAGE));
+      // Контроль неизменности авторизованной сессии на КАЖДОЙ странице:
+      // до запроса — аккаунт не сменился между страницами;
+      // после запроса — аккаунт не сменился ВО ВРЕМЯ запроса страницы.
+      // При смене — abort (rows=null), чтобы строки чужой сессии не
+      // попали в кеш текущей.
+      if (currentAuthUid() !== pullUid) return { rows: null, complete: false, pullUid: pullUid };
+      let query = table + "?select=*&order=id.asc&limit=" + PAGE;
+      if (cursor) query += "&id=gt." + encodeURIComponent(cursor);
+      const result = await cloudFetch(query);
+      if (currentAuthUid() !== pullUid) return { rows: null, complete: false, pullUid: pullUid };
       if (!result.ok) return { rows: null, complete: false, pullUid: pullUid };
       const batch = Array.isArray(result.body) ? result.body : null;
       if (!batch) return { rows: null, complete: false, pullUid: pullUid };
       all.push.apply(all, batch);
       if (batch.length < PAGE) return { rows: all, complete: true, pullUid: pullUid };
+      const last = batch[batch.length - 1];
+      if (!last || !last.id) return { rows: all, complete: false, pullUid: pullUid };
+      cursor = String(last.id);
     }
     // Достигли лимита страниц — список может быть неполным, устаревшие не удаляем
     return { rows: all, complete: false, pullUid: pullUid };
