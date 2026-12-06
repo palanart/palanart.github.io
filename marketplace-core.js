@@ -2223,7 +2223,7 @@
   // Маппинг local_id (строковый id приложения) -> uuid облака хранится в
   // localStorage, чтобы связывать FK (profile_id, lead_id, customer_user_id).
 
-  var CLOUD_STATE = { ready: null, enabled: false, lastError: "", missingTables: {}, pendingChecked: false };
+  var CLOUD_STATE = { ready: null, enabled: false, lastError: "", missingTables: {}, pendingChecked: false, currentUserId: null };
   var CLOUD_SYNC_DEBOUNCE = null;
   var CLOUD_IDMAP_KEY = "palanart_cloud_id_map_v1";
   // Порядок push важен: сначала родители (profiles), потом дети (leads/quotes/...).
@@ -2720,8 +2720,12 @@
       const pushedLocalIds = {};
       payload.forEach(function (r) { if (r && r.local_id) pushedLocalIds[r.local_id] = true; });
       const syncedAt = new Date().toISOString();
+      const syncedBy = currentAuthUid();
       (db[collectionKey] || []).forEach(function (item) {
-        if (item && item.id && pushedLocalIds[item.id]) item._cloudSyncedAt = syncedAt;
+        if (item && item.id && pushedLocalIds[item.id]) {
+          item._cloudSyncedAt = syncedAt;
+          if (syncedBy) item._cloudSyncedBy = syncedBy;
+        }
       });
       // Прямая запись без saveDb: saveDb вызывает scheduleCloudSync,
       // что дало бы бесконечный цикл повторных синков.
@@ -2787,17 +2791,46 @@
   // только опубликованные карточки, без phone/email. Прямая таблица
   // доступна владельцу/админу (свои данные), анониму — только view.
   var CLOUD_PULL_TABLES = { profiles: "palanart_profiles_public" };
+  // Зад.2: вычитываем ВСЕ страницы (1000/стр., до 10 страниц = 10k строк).
+  // Возвращаем { rows, complete }:
+  //   rows === null  — ошибка запроса (сеть/404/не-массив): локальные данные не трогаем
+  //   rows === []    — облако пустое (все записи удалены) — легитимный результат
+  //   complete === true — увидели всю таблицу (последняя страница < 1000),
+  //                      можно удалять устаревшие локальные записи
   async function pullCollectionFromCloud(collectionKey) {
-    if (!CLOUD_STATE.enabled) return null;
+    if (!CLOUD_STATE.enabled) return { rows: null, complete: false };
     const table = CLOUD_PULL_TABLES[collectionKey] || CLOUD_TABLES[collectionKey];
-    if (!table) return null;
-    const result = await cloudFetch(table + "?select=*&limit=1000");
-    if (!result.ok) return null;
-    return Array.isArray(result.body) ? result.body : null;
+    if (!table) return { rows: null, complete: false };
+    const PAGE = 1000;
+    const MAX_PAGES = 10;
+    const all = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await cloudFetch(table + "?select=*&limit=" + PAGE + "&offset=" + (page * PAGE));
+      if (!result.ok) return { rows: null, complete: false };
+      const batch = Array.isArray(result.body) ? result.body : null;
+      if (!batch) return { rows: null, complete: false };
+      all.push.apply(all, batch);
+      if (batch.length < PAGE) return { rows: all, complete: true };
+    }
+    // Достигли лимита страниц — список может быть неполным, устаревшие не удаляем
+    return { rows: all, complete: false };
   }
 
-  function mergeCloudRows(db, collectionKey, rows) {
-    if (!rows || !rows.length) return false;
+  // Зад.2: слияние облачных строк в локальный кеш.
+  // pull = { rows, complete } из pullCollectionFromCloud.
+  //   rows === null → ошибка запроса, изменений нет.
+  //   rows === []   → облако пустое: ничего не сливаем, но (если complete)
+  //                   удаляем устаревшие локальные записи.
+  // Удаление «удалённых в облаке» записей — ТОЛЬКО если:
+  //   1) complete === true (увидели всю таблицу, а не частичную страницу);
+  //   2) запись ранее успешно пушилась (_cloudSyncedAt);
+  //   3) не редактировалась локально после пуша;
+  //   4) синхронизирована ТЕКУЩИМ аккаунтом (_cloudSyncedBy === currentUserId)
+  //      либо это legacy-запись без этой метки — защита от потери данных
+  //      чужого аккаунта при смене пользователя на том же браузере.
+  function mergeCloudRows(db, collectionKey, pull) {
+    if (!pull || pull.rows === null) return false;
+    const rows = pull.rows;
     const local = db[collectionKey];
     if (!Array.isArray(local)) return false;
     let changed = false;
@@ -2821,19 +2854,19 @@
         }
       }
     });
-    // П.4: устаревшие локальные записи, которых больше нет в облаке, удаляем,
-    // чтобы следующий push не «воскресил» удалённую в Supabase строку.
-    // Удаляем ТОЛЬКО записи, которые ранее успешно записывались в облако
-    // (_cloudSyncedAt) и не менялись локально после этого. Новые локальные
-    // записи (ещё не пушились) не трогаем. Если облако вернуло максимальную
-    // страницу (1000 строк) — не удаляем: список может быть неполным.
-    if (rows.length < 1000) {
+    // Устаревшие локальные записи, которых больше нет в облаке, удаляем, чтобы
+    // следующий push не «воскресил» удалённую в Supabase строку.
+    if (pull.complete) {
+      const currentUid = CLOUD_STATE.currentUserId;
       for (let i = local.length - 1; i >= 0; i--) {
         const item = local[i];
         if (!item || !item.id || cloudLocalIds[item.id]) continue;
         if (!item._cloudSyncedAt) continue;
         const editedAfterSync = new Date(item.updatedAt || item.createdAt || 0).getTime() > new Date(item._cloudSyncedAt).getTime();
         if (editedAfterSync) continue;
+        // Смена аккаунта: не удаляем запись, синхронизированную другим
+        // аккаунтом (legacy-записи без _cloudSyncedBy не защищены).
+        if (item._cloudSyncedBy && currentUid && item._cloudSyncedBy !== currentUid) continue;
         local.splice(i, 1);
         changed = true;
       }
@@ -2865,9 +2898,11 @@
         await ensurePendingTables();
       }
       // Сначала pull (заполняем кеш + id-маппинг), затем push локальных изменений.
+      // Фиксируем текущий аккаунт для защиты при смене пользователя (Зад.2).
+      CLOUD_STATE.currentUserId = currentAuthUid();
       await Promise.all(Object.keys(CLOUD_TABLES).map(function (collectionKey) {
-        return pullCollectionFromCloud(collectionKey).then(function (rows) {
-          if (rows && mergeCloudRows(getDb(), collectionKey, rows)) {
+        return pullCollectionFromCloud(collectionKey).then(function (pull) {
+          if (mergeCloudRows(getDb(), collectionKey, pull)) {
             saveDb(getDb());
           }
         }).catch(function () {});
@@ -3371,6 +3406,9 @@
     // Cloud sync
     initCloudSync: initCloudSync,
     getCloudState: getCloudState,
+    cloudState: CLOUD_STATE,
+    mergeCloudRows: mergeCloudRows,
+    pullCollectionFromCloud: pullCollectionFromCloud,
     uploadMediaFile: uploadMediaFile,
     mediaPublicUrl: mediaPublicUrl,
     // Admin cloud (Supabase) — п. 7
