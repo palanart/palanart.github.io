@@ -2535,7 +2535,7 @@
       row.lead_id = cloudUuidFor("leads", item.leadId);
       row.quote_id = cloudUuidFor("quotes", item.quoteId);
       row.profile_id = cloudUuidFor("profiles", item.profileId);
-      row.customer_user_id = authUidForLocalUser(item.userId, db);
+      row.customer_user_id = authUidForLocalUser(item.userId || item.clientUserId, db);
       row.amount = item.amount != null ? Number(item.amount) : null;
       row.currency = item.currency || "RUB";
       // БД: status check (status in ('active','completed','cancelled','disputed'))
@@ -2550,7 +2550,7 @@
       row.featured = !!item.featured;
       row.status = item.status || "published";
     } else if (collection === "boardPosts") {
-      row.user_id = item.authUserId || authUidForLocalUser(item.userId, db);
+      row.user_id = item.authUserId || authUidForLocalUser(item.userId || item.authorId, db) || authUidForLocalArtist(item.authorId, db);
       row.title = item.title || "";
       row.post_type = item.postType || "";
       row.city = item.city || "";
@@ -2584,7 +2584,7 @@
       row.page = item.page || "";
       row.status = item.status || "new";
     } else if (collection === "notifications") {
-      row.user_id = item.authUserId || authUidForLocalUser(item.targetId, db);
+      row.user_id = item.authUserId || (item.targetType === "artist" ? authUidForLocalArtist(item.targetId, db) : authUidForLocalUser(item.targetId, db));
       // БД: role check (role in ('customer','artist')) — локальный 'user' мапим в 'customer'
       row.role = item.targetType === "artist" ? "artist" : "customer";
       row.message = item.message || "";
@@ -2673,6 +2673,44 @@
     return item;
   }
 
+  // Automatic writes require the verified application account and SDK session
+  // to agree. The server still enforces the real JWT and RLS.
+  function cloudWriteIdentity() {
+    const uid = currentAuthUid();
+    const sdk = readStoredSession();
+    const bridge = window.PalanartAuthBridge;
+    if (!uid || !sdk || !sdk.user || sdk.user.id !== uid ||
+        !bridge || !bridge.isAuthenticated(uid)) return null;
+    return { uid: uid, token: sdk.access_token };
+  }
+
+  function sameCloudWriteIdentity(identity) {
+    const now = cloudWriteIdentity();
+    return !!(now && now.uid === identity.uid && now.token === identity.token);
+  }
+
+  // This is an INSERT/UPSERT gate, not a general UPDATE permission check.
+  // UPDATE-only participants must use PATCH (next step); never grant INSERT
+  // just because the participant can UPDATE an existing row.
+  function canAutoPushRow(collection, item, row, db, uid, admin) {
+    if (!item || !item.id || !row || !uid) return false;
+    if (item._cloudSyncedBy && item._cloudSyncedBy !== uid) return false;
+    switch (collection) {
+      case "profiles": return row.id === uid && row.user_id === uid;
+      case "leads": return row.customer_user_id === uid &&
+        (!item.profileId || !!row.profile_id);
+      case "quotes": return row.profile_id === uid && !!row.lead_id;
+      case "deals": return row.profile_id === uid && !!row.lead_id && !!row.customer_user_id;
+      case "reviews": return row.customer_user_id === uid && !!row.profile_id;
+      case "boardPosts": return row.user_id === uid;
+      case "notifications": return row.user_id === uid;
+      case "ads": return admin;
+      case "complaints": return admin && row.user_id === uid;
+      // Pending migration 2.4 needs its own permissions before auto-push.
+      default: return false;
+    }
+  }
+
   // ---- Push (upsert по local_id) ----
   async function syncCollectionToCloud(collectionKey) {
     if (!CLOUD_STATE.enabled) return;
@@ -2681,11 +2719,19 @@
     const db = getDb();
     const rows = Array.isArray(db[collectionKey]) ? db[collectionKey] : [];
     if (!rows.length) return;
-    let payload = rows.map(function (item) { return toRow(collectionKey, item, db); });
-    // Профили: id строки = auth uid владельца; без uid запись нарушит FK.
-    if (collectionKey === "profiles") {
-      payload = payload.filter(function (r) { return r && r.id; });
+    const identity = cloudWriteIdentity();
+    if (!identity) return;
+    let admin = false;
+    if (collectionKey === "ads" || collectionKey === "complaints") {
+      admin = await adminRpcIsAdmin();
+      if (!sameCloudWriteIdentity(identity)) return;
     }
+    const payload = rows.map(function (item) {
+      if (!item || !item.id) return null;
+      const row = toRow(collectionKey, item, db);
+      return canAutoPushRow(collectionKey, item, row, db, identity.uid, admin) ? row : null;
+    }).filter(Boolean);
+    if (!sameCloudWriteIdentity(identity)) return;
     if (!payload.length) return;
     // Auth already creates the owner's profile with id=auth.uid(). Merge that
     // row by its primary key; local_id is still null before the first card save.
@@ -2698,7 +2744,7 @@
     var resolution = CLOUD_AUTHORITATIVE[collectionKey] ? "ignore-duplicates" : "merge-duplicates";
     const result = await cloudFetch(table + "?on_conflict=" + conflictColumn + "&select=id,local_id", {
       method: "POST",
-      headers: Object.assign(cloudAuthHeaders(), { "Prefer": "resolution=" + resolution + ",return=representation" }),
+      headers: Object.assign(cloudAuthHeaders(), { "Authorization": "Bearer " + identity.token, "Prefer": "resolution=" + resolution + ",return=representation" }),
       body: JSON.stringify(payload)
     });
     if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
@@ -2709,27 +2755,29 @@
       CLOUD_STATE.lastError = "table-missing:" + table;
       return;
     }
+    if (!sameCloudWriteIdentity(identity)) return;
     if (result.ok && Array.isArray(result.body)) {
       result.body.forEach(function (row) {
-        if (row && row.local_id && row.id) rememberCloudId(collectionKey, row.local_id, row.id);
+        if (row && row.local_id && row.id && payload.some(function (sent) { return sent.local_id === row.local_id; })) rememberCloudId(collectionKey, row.local_id, row.id);
       });
       // П.4: метка успешной записи в облако. Используется при следующем pull,
       // чтобы отличать «ещё не пушилось» от «было в облаке, но там удалили».
       // Помечаем ТОЛЬКО записи, вошедшие в payload (профиль без auth uid не
       // пушится — его не помечаем, чтобы pull его не удалил).
       const pushedLocalIds = {};
-      payload.forEach(function (r) { if (r && r.local_id) pushedLocalIds[r.local_id] = true; });
+      result.body.forEach(function (r) { if (r && r.id && r.local_id && payload.some(function (sent) { return sent.local_id === r.local_id; })) pushedLocalIds[r.local_id] = true; });
       const syncedAt = new Date().toISOString();
-      const syncedBy = currentAuthUid();
-      (db[collectionKey] || []).forEach(function (item) {
-        if (item && item.id && pushedLocalIds[item.id]) {
+      const syncedBy = identity.uid;
+      const latestDb = getDb();
+      (latestDb[collectionKey] || []).forEach(function (item) {
+        if (item && item.id && pushedLocalIds[item.id] && payload.some(function (sent) { return sent.local_id === item.id && JSON.stringify(sent.data) === JSON.stringify(item); })) {
           item._cloudSyncedAt = syncedAt;
           if (syncedBy) item._cloudSyncedBy = syncedBy;
         }
       });
       // Прямая запись без saveDb: saveDb вызывает scheduleCloudSync,
       // что дало бы бесконечный цикл повторных синков.
-      try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (error) { /* quota */ }
+      try { localStorage.setItem(DB_KEY, JSON.stringify(latestDb)); } catch (error) { /* quota */ }
     }
   }
 
@@ -3417,6 +3465,7 @@
     cloudState: CLOUD_STATE,
     mergeCloudRows: mergeCloudRows,
     pullCollectionFromCloud: pullCollectionFromCloud,
+    syncCollectionToCloud: syncCollectionToCloud,
     uploadMediaFile: uploadMediaFile,
     mediaPublicUrl: mediaPublicUrl,
     // Admin cloud (Supabase) — п. 7
