@@ -570,13 +570,14 @@
     return clone(migrated);
   }
 
-  function saveDb(data) {
+  function saveDb(data, fromCloud) {
+    if (!fromCloud) recordCloudWriteIntents(data);
     data.meta = data.meta || {};
     data.meta.updatedAt = new Date().toISOString();
     data.meta.schemaVersion = 6;
     data.dictionaries = normalizeDictionaries(data.dictionaries);
     localStorage.setItem(DB_KEY, JSON.stringify(data));
-    scheduleCloudSync();
+    if (!fromCloud) scheduleCloudSync();
     return data;
   }
 
@@ -2475,7 +2476,7 @@
   }
 
   function toRow(collection, item, db) {
-    const row = { local_id: item.id, data: item };
+    const row = { local_id: item.id, data: cloudWriteData(item) };
     const ts = item.updatedAt || item.createdAt || new Date().toISOString();
     row.updated_at = ts;
     row.created_at = item.createdAt || ts;
@@ -2607,6 +2608,7 @@
     } else {
       item = rowToPlainObject(row);
     }
+    Object.keys(item).forEach(function (key) { if (key.indexOf('_cloud') === 0) delete item[key]; });
     item.id = row.local_id || (item && item.id) || row.id;
     // БД хранит статус доски 'published'; локально это 'approved'.
     if (collection === "boardPosts" && item.status === "published") item.status = "approved";
@@ -2711,73 +2713,254 @@
     }
   }
 
-  // ---- Push (upsert по local_id) ----
+  // Only explicit local edits may enter the automatic write queue.
+  // Cache metadata is never part of a cloud payload.
+  function cloudWriteData(item) {
+    const data = {};
+    Object.keys(item || {}).forEach(function (key) {
+      if (key.indexOf("_cloud") !== 0) data[key] = item[key];
+    });
+    return data;
+  }
+
+  function cloudDiffKeys(before, after) {
+    return Array.from(new Set(Object.keys(before || {}).concat(Object.keys(after || {}))))
+      .filter(function (key) {
+        return JSON.stringify((before || {})[key]) !== JSON.stringify((after || {})[key]);
+      });
+  }
+
+  function cloudPatchColumns(collection, before, after, beforeDb, afterDb) {
+    const a = before ? toRow(collection, before, beforeDb) : {};
+    const b = toRow(collection, after, afterDb);
+    const immutable = ["id", "local_id", "data", "created_at", "updated_at", "user_id",
+      "customer_user_id", "profile_id", "lead_id", "deal_id"];
+    return cloudDiffKeys(a, b).filter(function (key) {
+      return immutable.indexOf(key) === -1;
+    });
+  }
+
+  function recordCloudWriteIntents(data) {
+    let previous;
+    try { previous = JSON.parse(localStorage.getItem(DB_KEY) || "null"); }
+    catch (error) { return; }
+    if (!previous) return;
+    const identity = cloudWriteIdentity();
+    // These collections have explicit creation APIs. Do not replay their
+    // INSERTs from the automatic cache synchronization.
+    const directCreate = { ads: true, complaints: true, boardPosts: true };
+    const collections = ["profiles", "leads", "quotes", "deals", "reviews",
+      "notifications", "ads", "complaints", "boardPosts"];
+    collections.forEach(function (collection) {
+      const old = new Map((previous[collection] || []).filter(Boolean).map(function (item) { return [item.id, item]; }));
+      (data[collection] || []).forEach(function (item) {
+        if (!item || !item.id) return;
+        const before = old.get(item.id);
+        const pending = before && before._cloudPending;
+        const base = before && before._cloudVersion;
+        if (base) item._cloudVersion = base;
+        if (pending) item._cloudPending = pending;
+        const keys = cloudDiffKeys(cloudWriteData(before), cloudWriteData(item));
+        if (!keys.length) return;
+        if (!identity || (pending && pending.uid !== identity.uid)) {
+          if (pending) item._cloudPending = Object.assign({}, pending, { blocked: true });
+          return;
+        }
+        if (pending && pending.blocked) return;
+        const columns = cloudPatchColumns(collection, before, item, previous, data);
+        if (pending) {
+          item._cloudPending = Object.assign({}, pending, {
+            rev: newId("write"), keys: Array.from(new Set(pending.keys.concat(keys))),
+            columns: Array.from(new Set(pending.columns.concat(columns)))
+          });
+          return;
+        }
+        let mode;
+        if (!before) {
+          if (directCreate[collection] || item._cloudSyncedAt ||
+              item._cloudVersion || cloudUuidFor(collection, item.id)) return;
+          const row = toRow(collection, item, data);
+          const ownCustomer = authUidForLocalUser(item.userId, data) === identity.uid;
+          const profile = (data.profiles || []).find(function (p) { return p.id === item.profileId; });
+          const ownTargetProfile = profileAuthUid(profile, data) === identity.uid;
+          const permitted = canAutoPushRow(collection, item, row, data, identity.uid, false) ||
+            ((collection === "leads" || collection === "reviews") && ownCustomer) ||
+            ((collection === "quotes" || collection === "deals") && ownTargetProfile);
+          if (!permitted || (item._cloudSyncedBy && item._cloudSyncedBy !== identity.uid)) return;
+          mode = collection === "profiles" ? "profile-init" : "insert";
+        } else {
+          // A legacy or unobserved row cannot be safely classified as new.
+          // Preserve it locally, without silently creating or overwriting it.
+          if (!base || base.uid !== identity.uid || !base.id || !base.version) return;
+          mode = "update";
+        }
+        item._cloudPending = {
+          uid: identity.uid, mode: mode, rev: newId("write"),
+          keys: keys, columns: columns, attempted: false
+        };
+      });
+    });
+  }
+
+  function cloudWriteHeaders(identity) {
+    return Object.assign(cloudAuthHeaders(), {
+      Authorization: "Bearer " + identity.token, Prefer: "return=representation"
+    });
+  }
+
+  async function canPatchCloudRow(collection, row, identity) {
+    const uid = identity.uid;
+    switch (collection) {
+      case "profiles": return row.user_id === uid;
+      case "leads": return row.customer_user_id === uid || row.profile_id === uid;
+      case "quotes": {
+        if (row.profile_id === uid) return true;
+        if (!row.lead_id || !sameCloudWriteIdentity(identity)) return false;
+        const lead = await cloudFetch("palanart_leads?id=eq." + encodeURIComponent(row.lead_id) + "&select=customer_user_id", {
+          method: "GET", headers: cloudWriteHeaders(identity)
+        });
+        return sameCloudWriteIdentity(identity) && lead.ok && Array.isArray(lead.body) &&
+          lead.body.length === 1 && lead.body[0].customer_user_id === uid;
+      }
+      case "deals": return row.customer_user_id === uid || row.profile_id === uid;
+      case "reviews": return row.customer_user_id === uid;
+      case "notifications":
+      case "boardPosts": return row.user_id === uid;
+      case "ads":
+      case "complaints": {
+        const res = await cloudFetch("rpc/is_admin", {
+          method: "POST", headers: cloudWriteHeaders(identity), body: "{}"
+        });
+        return sameCloudWriteIdentity(identity) && res.ok && res.body === true;
+      }
+      default: return false;
+    }
+  }
+
+  // Existing records use optimistic PATCH. Zero rows is a conflict or an
+  // inaccessible/deleted record, never a reason to INSERT again.
+  var CLOUD_WRITES_IN_FLIGHT = new Set();
+
   async function syncCollectionToCloud(collectionKey) {
     if (!CLOUD_STATE.enabled) return;
     const table = CLOUD_TABLES[collectionKey];
-    if (!table) return;
-    const db = getDb();
-    const rows = Array.isArray(db[collectionKey]) ? db[collectionKey] : [];
-    if (!rows.length) return;
     const identity = cloudWriteIdentity();
-    if (!identity) return;
-    let admin = false;
-    if (collectionKey === "ads" || collectionKey === "complaints") {
-      admin = await adminRpcIsAdmin();
+    if (!table || !identity) return;
+    const ids = (getDb()[collectionKey] || []).filter(function (item) {
+      return item && item._cloudPending && item._cloudPending.uid === identity.uid && !item._cloudPending.blocked;
+    }).map(function (item) { return item.id; });
+    for (const id of ids) {
       if (!sameCloudWriteIdentity(identity)) return;
-    }
-    const payload = rows.map(function (item) {
-      if (!item || !item.id) return null;
-      const row = toRow(collectionKey, item, db);
-      return canAutoPushRow(collectionKey, item, row, db, identity.uid, admin) ? row : null;
-    }).filter(Boolean);
-    if (!sameCloudWriteIdentity(identity)) return;
-    if (!payload.length) return;
-    // Auth already creates the owner's profile with id=auth.uid(). Merge that
-    // row by its primary key; local_id is still null before the first card save.
-    const conflictColumn = collectionKey === "profiles" ? "id" : "local_id";
-    // Облако — источник истины для рекламы/обращений/доски: записи идут напрямую в БД
-    // (admin* / createComplaint / replyToPost). Локальный кеш пушится только для посева
-    // legacy-данных (insert-if-not-exists), но НЕ перезаписывает свежие облачные строки
-    // (ignore-duplicates) — иначе устаревший кеш затрёт правки.
-    var CLOUD_AUTHORITATIVE = { ads: true, complaints: true, boardPosts: true };
-    var resolution = CLOUD_AUTHORITATIVE[collectionKey] ? "ignore-duplicates" : "merge-duplicates";
-    const result = await cloudFetch(table + "?on_conflict=" + conflictColumn + "&select=id,local_id", {
-      method: "POST",
-      headers: Object.assign(cloudAuthHeaders(), { "Authorization": "Bearer " + identity.token, "Prefer": "resolution=" + resolution + ",return=representation" }),
-      body: JSON.stringify(payload)
-    });
-    if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
-      // П.6: таблица отсутствует — помечаем ЕЁ (per-table), а не отключаем
-      // синхронизацию целиком. Иначе одна неприменённая миграция ломала бы
-      // запись всех остальных коллекций.
-      CLOUD_STATE.missingTables[table] = true;
-      CLOUD_STATE.lastError = "table-missing:" + table;
-      return;
-    }
-    if (!sameCloudWriteIdentity(identity)) return;
-    if (result.ok && Array.isArray(result.body)) {
-      result.body.forEach(function (row) {
-        if (row && row.local_id && row.id && payload.some(function (sent) { return sent.local_id === row.local_id; })) rememberCloudId(collectionKey, row.local_id, row.id);
-      });
-      // П.4: метка успешной записи в облако. Используется при следующем pull,
-      // чтобы отличать «ещё не пушилось» от «было в облаке, но там удалили».
-      // Помечаем ТОЛЬКО записи, вошедшие в payload (профиль без auth uid не
-      // пушится — его не помечаем, чтобы pull его не удалил).
-      const pushedLocalIds = {};
-      result.body.forEach(function (r) { if (r && r.id && r.local_id && payload.some(function (sent) { return sent.local_id === r.local_id; })) pushedLocalIds[r.local_id] = true; });
-      const syncedAt = new Date().toISOString();
-      const syncedBy = identity.uid;
-      const latestDb = getDb();
-      (latestDb[collectionKey] || []).forEach(function (item) {
-        if (item && item.id && pushedLocalIds[item.id] && payload.some(function (sent) { return sent.local_id === item.id && JSON.stringify(sent.data) === JSON.stringify(item); })) {
-          item._cloudSyncedAt = syncedAt;
-          if (syncedBy) item._cloudSyncedBy = syncedBy;
+      const lock = collectionKey + ":" + id;
+      if (CLOUD_WRITES_IN_FLIGHT.has(lock)) continue;
+      CLOUD_WRITES_IN_FLIGHT.add(lock);
+      try {
+        const db = getDb();
+        const item = (db[collectionKey] || []).find(function (entry) { return entry.id === id; });
+        const intent = item && item._cloudPending;
+        if (!intent || intent.uid !== identity.uid || intent.blocked) continue;
+        const row = toRow(collectionKey, item, db);
+        let method, query, payload, expectedId = null;
+        if (intent.mode === "update") {
+          const base = item._cloudVersion;
+          if (!base || base.uid !== identity.uid || !base.id || !base.version) continue;
+          const byId = table + "?id=eq." + encodeURIComponent(base.id);
+          const read = await cloudFetch(byId + "&select=*", { method: "GET", headers: cloudWriteHeaders(identity) });
+          if (!sameCloudWriteIdentity(identity)) return;
+          const remote = read.ok && Array.isArray(read.body) && read.body.length === 1 ? read.body[0] : null;
+          if (!remote || remote.id !== base.id || remote.local_id !== id || remote.updated_at !== base.version) {
+            CLOUD_STATE.lastError = "write-conflict:" + collectionKey + ":" + id;
+            continue;
+          }
+          if (!await canPatchCloudRow(collectionKey, remote, identity)) continue;
+          if (!sameCloudWriteIdentity(identity)) return;
+          const latest = (getDb()[collectionKey] || []).find(function (entry) { return entry.id === id; });
+          if (!latest || !latest._cloudPending || latest._cloudPending.rev !== intent.rev || latest._cloudPending.blocked) continue;
+          payload = {};
+          intent.columns.forEach(function (key) {
+            if (Object.prototype.hasOwnProperty.call(row, key)) payload[key] = row[key];
+          });
+          const immutable = ["id", "userId", "authUserId", "artistId", "profileId",
+            "leadId", "clientUserId", "targetId", "targetType", "authorId"];
+          const changes = intent.keys.filter(function (key) { return immutable.indexOf(key) === -1; });
+          if (changes.length) {
+            payload.data = cloudWriteData(remote.data);
+            changes.forEach(function (key) {
+              if (Object.prototype.hasOwnProperty.call(row.data, key)) payload.data[key] = row.data[key];
+              else delete payload.data[key];
+            });
+          }
+          payload.updated_at = new Date(Math.max(Date.now(), (Date.parse(base.version) || 0) + 1)).toISOString();
+          method = "PATCH";
+          expectedId = base.id;
+          query = byId + "&updated_at=eq." + encodeURIComponent(base.version) + "&select=id,local_id,updated_at";
+        } else {
+          if (!canAutoPushRow(collectionKey, item, row, db, identity.uid, false)) continue;
+          payload = Object.assign({}, row);
+          if (intent.mode === "profile-init" && collectionKey === "profiles") {
+            // Auth creates the row. Attach a first card only to an unused row.
+            method = "PATCH";
+            expectedId = identity.uid;
+            query = table + "?id=eq." + encodeURIComponent(identity.uid) + "&local_id=is.null&select=id,local_id,updated_at";
+            delete payload.id;
+            delete payload.user_id;
+            delete payload.created_at;
+          } else if (intent.mode === "insert" && !intent.attempted) {
+            if (cloudUuidFor(collectionKey, id)) continue;
+            method = "POST";
+            query = table + "?select=id,local_id,updated_at";
+            // Record the attempt before sending. An ambiguous response must
+            // not cause a second INSERT (possibly after a server deletion).
+            item._cloudPending = Object.assign({}, intent, { attempted: true });
+            localStorage.setItem(DB_KEY, JSON.stringify(db));
+          } else continue;
         }
-      });
-      // Прямая запись без saveDb: saveDb вызывает scheduleCloudSync,
-      // что дало бы бесконечный цикл повторных синков.
-      try { localStorage.setItem(DB_KEY, JSON.stringify(latestDb)); } catch (error) { /* quota */ }
+        if (!sameCloudWriteIdentity(identity)) return;
+        const result = await cloudFetch(query, {
+          method: method, headers: cloudWriteHeaders(identity), body: JSON.stringify(payload)
+        });
+        if (!sameCloudWriteIdentity(identity)) return;
+        if (result.status === 404 || (result.body && result.body.code === "PGRST205")) {
+          CLOUD_STATE.missingTables[table] = true;
+          CLOUD_STATE.lastError = "table-missing:" + table;
+          return;
+        }
+        const ack = result.ok && Array.isArray(result.body) && result.body.length === 1 ? result.body[0] : null;
+        if (!ack || !ack.id || ack.local_id !== id || !ack.updated_at || (expectedId && ack.id !== expectedId)) {
+          CLOUD_STATE.lastError = "write-unconfirmed:" + collectionKey + ":" + id;
+          // Retry only after explicit rejection, never after timeout or conflict.
+          if (method === "POST" && [400, 401, 403, 422].indexOf(result.status) !== -1) {
+            const freshDb = getDb();
+            const fresh = (freshDb[collectionKey] || []).find(function (entry) { return entry.id === id; });
+            if (fresh && fresh._cloudPending && fresh._cloudPending.uid === identity.uid) {
+              fresh._cloudPending.attempted = false;
+              localStorage.setItem(DB_KEY, JSON.stringify(freshDb));
+            }
+          }
+          continue;
+        }
+        rememberCloudId(collectionKey, id, ack.id);
+        const freshDb = getDb();
+        const fresh = (freshDb[collectionKey] || []).find(function (entry) { return entry.id === id; });
+        if (!fresh || !fresh._cloudPending || fresh._cloudPending.uid !== identity.uid || fresh._cloudPending.blocked) continue;
+        fresh._cloudVersion = { uid: identity.uid, id: ack.id, version: ack.updated_at };
+        fresh._cloudSyncedBy = identity.uid;
+        fresh._cloudSyncedAt = new Date().toISOString();
+        if (fresh._cloudPending.rev === intent.rev) {
+          delete fresh._cloudPending;
+          fresh.updatedAt = ack.updated_at;
+        } else {
+          // Keep the newer edit, now based on the confirmed server version.
+          fresh._cloudPending = Object.assign({}, fresh._cloudPending, {
+            mode: "update", attempted: false,
+            keys: cloudDiffKeys(row.data, cloudWriteData(fresh)),
+            columns: cloudPatchColumns(collectionKey, item, fresh, db, freshDb)
+          });
+        }
+        localStorage.setItem(DB_KEY, JSON.stringify(freshDb));
+      } finally {
+        CLOUD_WRITES_IN_FLIGHT.delete(lock);
+      }
     }
   }
 
@@ -2904,6 +3087,8 @@
     // проверяются как раньше.)
     if (pull.pullUid !== undefined && pull.pullUid !== currentAuthUid()) return false;
     const rows = pull.rows;
+    if (!Array.isArray(rows)) return false;
+    const identity = cloudWriteIdentity();
     const local = db[collectionKey];
     if (!Array.isArray(local)) return false;
     let changed = false;
@@ -2912,14 +3097,28 @@
       rememberCloudId(collectionKey, row.local_id, row.id);
       const index = local.findIndex(function (item) { return item.id === row.local_id; });
       const remoteTime = new Date(row.updated_at || row.created_at || 0).getTime();
+      const incoming = fromRow(collectionKey, row);
+      if (identity && pull.pullUid === identity.uid && row.id && row.updated_at) {
+        incoming._cloudVersion = { uid: identity.uid, id: row.id, version: row.updated_at };
+      }
       if (index === -1) {
-        local.push(fromRow(collectionKey, row));
+        local.push(incoming);
         changed = true;
       } else {
-        const localTime = new Date(local[index].updatedAt || local[index].createdAt || 0).getTime();
+        const current = local[index];
+        // Preserve pending local edits. Their expected server version is
+        // checked before PATCH, so conflicts cannot overwrite newer data.
+        if (current._cloudPending) return;
+        const localTime = new Date(current.updatedAt || current.createdAt || 0).getTime();
         if (remoteTime > localTime) {
-          local[index] = fromRow(collectionKey, row);
+          local[index] = incoming;
           changed = true;
+        } else if (incoming._cloudVersion && remoteTime === localTime &&
+            !cloudDiffKeys(cloudWriteData(current), cloudWriteData(incoming)).length) {
+          if (JSON.stringify(current._cloudVersion) !== JSON.stringify(incoming._cloudVersion)) {
+            current._cloudVersion = incoming._cloudVersion;
+            changed = true;
+          }
         }
       }
     });
@@ -2958,8 +3157,9 @@
       CLOUD_STATE.currentUserId = currentAuthUid();
       await Promise.all(Object.keys(CLOUD_TABLES).map(function (collectionKey) {
         return pullCollectionFromCloud(collectionKey).then(function (pull) {
-          if (mergeCloudRows(getDb(), collectionKey, pull)) {
-            saveDb(getDb());
+          const db = getDb();
+          if (mergeCloudRows(db, collectionKey, pull)) {
+            saveDb(db, true);
           }
         }).catch(function () {});
       }));
