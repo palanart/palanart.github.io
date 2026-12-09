@@ -2537,10 +2537,13 @@
       row.quote_id = cloudUuidFor("quotes", item.quoteId);
       row.profile_id = cloudUuidFor("profiles", item.profileId);
       row.customer_user_id = authUidForLocalUser(item.userId || item.clientUserId, db);
-      row.amount = item.amount != null ? Number(item.amount) : null;
+      row.amount = item.agreedAmount != null ? Number(item.agreedAmount) : (item.amount != null ? Number(item.amount) : null);
       row.currency = item.currency || "RUB";
-      // БД: status check (status in ('active','completed','cancelled','disputed'))
-      row.status = item.status || "active";
+      // Schema 2.3 has no local_id on deals; data.id keeps the local identity.
+      delete row.local_id;
+      const dealStatus = item.status || "active";
+      row.status = dealStatus === "done" ? "completed" :
+        (["active","completed","cancelled","disputed"].includes(dealStatus) ? dealStatus : "active");
     } else if (collection === "reviews") {
       row.profile_id = cloudUuidFor("profiles", item.profileId);
       row.customer_user_id = authUidForLocalUser(item.userId, db);
@@ -2592,6 +2595,7 @@
       row.meta = item.meta || {};
       row.read = !!item.read;
     }
+    if (collection === "reviews" || collection === "notifications") delete row.updated_at;
     return row;
   }
 
@@ -2609,13 +2613,19 @@
       item = rowToPlainObject(row);
     }
     Object.keys(item).forEach(function (key) { if (key.indexOf('_cloud') === 0) delete item[key]; });
-    item.id = row.local_id || (item && item.id) || row.id;
+    item.id = cloudLocalId(collection, row);
+    if (collection === "deals") {
+      const phase = row.data && row.data.status;
+      if (row.status === "active" && ["new","quoted","booked","replied","active"].includes(phase)) item.status = phase;
+      if (row.status === "completed") item.status = "done";
+      if (row.amount != null) item.agreedAmount = Number(row.amount);
+    }
     // БД хранит статус доски 'published'; локально это 'approved'.
     if (collection === "boardPosts" && item.status === "published") item.status = "approved";
     // П.8: профили — то же самое. БД: check (status in ('pending','published',
     // 'hidden','blocked')); локально каталог фильтрует status === "approved".
     // Без этого маппинга одобренные облачные анкеты не показывались бы в каталоге.
-    if (collection === "profiles" && item.status === "published") item.status = "approved";
+    if (collection === "profiles" && (item.status === "published" || (!row.status && !row.updated_at))) item.status = "approved";
     // Профили: в БД role = роль аккаунта (client/artist/admin),
     // локально role = категория. Восстанавливаем категорию из category.
     if (collection === "profiles") {
@@ -2760,8 +2770,10 @@
         const base = before && before._cloudVersion;
         if (base) item._cloudVersion = base;
         if (pending) item._cloudPending = pending;
+        if (before && before._cloudUnconfirmed) item._cloudUnconfirmed = true;
         const keys = cloudDiffKeys(cloudWriteData(before), cloudWriteData(item));
         if (!keys.length) return;
+        item._cloudUnconfirmed = true;
         if (!identity || (pending && pending.uid !== identity.uid)) {
           if (pending) item._cloudPending = Object.assign({}, pending, { blocked: true });
           return;
@@ -2800,6 +2812,51 @@
         };
       });
     });
+  }
+
+  function cloudLocalId(collection, row) {
+    if (!row) return null;
+    if (collection === "deals") return (row.data && typeof row.data.id === "string" && row.data.id) || row.id;
+    return row.local_id || null;
+  }
+
+  // Actual schema 2.3: reviews and notifications have no updated_at.
+  // Compare their complete server snapshot, including JSON and flat values.
+  function cloudStableJson(value) {
+    if (Array.isArray(value)) return "[" + value.map(cloudStableJson).join(",") + "]";
+    if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(function(key) {
+      return JSON.stringify(key) + ":" + cloudStableJson(value[key]);
+    }).join(",") + "}";
+    return JSON.stringify(value);
+  }
+
+  function cloudVersion(collection, row) {
+    if (!row || !row.id) return null;
+    if (collection === "reviews" || collection === "notifications") {
+      // Only a full row from the API is a usable snapshot.
+      if (!row.created_at || !row.data || !row.local_id) return null;
+      return "snapshot:" + cloudStableJson(row);
+    }
+    return row.updated_at || null;
+  }
+
+  function cloudVersionFilter(collection, remote) {
+    if (collection !== "reviews" && collection !== "notifications") {
+      return "&updated_at=eq." + encodeURIComponent(remote.updated_at);
+    }
+    // Atomic equality conditions guard against changes after the read.
+    return Object.keys(remote).filter(function(key) { return key !== "id"; }).map(function(key) {
+      const value = remote[key];
+      return "&" + encodeURIComponent(key) + "=" + (value === null ? "is.null" :
+        "eq." + encodeURIComponent(typeof value === "object" ? JSON.stringify(value) : String(value)));
+    }).join("");
+  }
+
+  function cloudWriteSelect(collection) {
+    if (collection === "deals") return "id,data,updated_at";
+    if (collection === "profiles") return "id,local_id,updated_at,status,is_vip,vip_until,featured,rating,reviews_count";
+    if (collection === "reviews" || collection === "notifications") return "*";
+    return "id,local_id,updated_at";
   }
 
   function cloudWriteHeaders(identity) {
@@ -2868,7 +2925,7 @@
           const read = await cloudFetch(byId + "&select=*", { method: "GET", headers: cloudWriteHeaders(identity) });
           if (!sameCloudWriteIdentity(identity)) return;
           const remote = read.ok && Array.isArray(read.body) && read.body.length === 1 ? read.body[0] : null;
-          if (!remote || remote.id !== base.id || remote.local_id !== id || remote.updated_at !== base.version) {
+          if (!remote || remote.id !== base.id || cloudLocalId(collectionKey, remote) !== id || cloudVersion(collectionKey, remote) !== base.version) {
             CLOUD_STATE.lastError = "write-conflict:" + collectionKey + ":" + id;
             continue;
           }
@@ -2890,10 +2947,21 @@
               else delete payload.data[key];
             });
           }
-          payload.updated_at = new Date(Math.max(Date.now(), (Date.parse(base.version) || 0) + 1)).toISOString();
+          if (collectionKey !== "reviews" && collectionKey !== "notifications") payload.updated_at = new Date(Math.max(Date.now(), (Date.parse(base.version) || 0) + 1)).toISOString();
           method = "PATCH";
           expectedId = base.id;
-          query = byId + "&updated_at=eq." + encodeURIComponent(base.version) + "&select=id,local_id,updated_at";
+          if (collectionKey === "notifications") {
+            // Read acknowledgement is monotonic. Do not copy private messages
+            // or notification JSON into REST filter URLs or rewrite the body.
+            if (intent.keys.some(function(key) { return key !== "read"; }) || item.read !== true || remote.read !== false) {
+              CLOUD_STATE.lastError = "notification-update-conflict:" + id;
+              continue;
+            }
+            payload = { read: true };
+            query = byId + "&read=eq.false&user_id=eq." + encodeURIComponent(identity.uid) + "&select=*";
+          } else {
+            query = byId + cloudVersionFilter(collectionKey, remote) + "&select=" + cloudWriteSelect(collectionKey);
+          }
         } else {
           if (!canAutoPushRow(collectionKey, item, row, db, identity.uid, false)) continue;
           payload = Object.assign({}, row);
@@ -2901,14 +2969,14 @@
             // Auth creates the row. Attach a first card only to an unused row.
             method = "PATCH";
             expectedId = identity.uid;
-            query = table + "?id=eq." + encodeURIComponent(identity.uid) + "&local_id=is.null&select=id,local_id,updated_at";
+            query = table + "?id=eq." + encodeURIComponent(identity.uid) + "&local_id=is.null&select=" + cloudWriteSelect(collectionKey);
             delete payload.id;
             delete payload.user_id;
             delete payload.created_at;
           } else if (intent.mode === "insert" && !intent.attempted) {
             if (cloudUuidFor(collectionKey, id)) continue;
             method = "POST";
-            query = table + "?select=id,local_id,updated_at";
+            query = table + "?select=" + cloudWriteSelect(collectionKey);
             // Record the attempt before sending. An ambiguous response must
             // not cause a second INSERT (possibly after a server deletion).
             item._cloudPending = Object.assign({}, intent, { attempted: true });
@@ -2926,7 +2994,8 @@
           return;
         }
         const ack = result.ok && Array.isArray(result.body) && result.body.length === 1 ? result.body[0] : null;
-        if (!ack || !ack.id || ack.local_id !== id || !ack.updated_at || (expectedId && ack.id !== expectedId)) {
+        const version = cloudVersion(collectionKey, ack);
+        if (!ack || !ack.id || cloudLocalId(collectionKey, ack) !== id || !version || (expectedId && ack.id !== expectedId)) {
           CLOUD_STATE.lastError = "write-unconfirmed:" + collectionKey + ":" + id;
           // Retry only after explicit rejection, never after timeout or conflict.
           if (method === "POST" && [400, 401, 403, 422].indexOf(result.status) !== -1) {
@@ -2943,12 +3012,23 @@
         const freshDb = getDb();
         const fresh = (freshDb[collectionKey] || []).find(function (entry) { return entry.id === id; });
         if (!fresh || !fresh._cloudPending || fresh._cloudPending.uid !== identity.uid || fresh._cloudPending.blocked) continue;
-        fresh._cloudVersion = { uid: identity.uid, id: ack.id, version: ack.updated_at };
+        fresh._cloudVersion = { uid: identity.uid, id: ack.id, version: version };
         fresh._cloudSyncedBy = identity.uid;
         fresh._cloudSyncedAt = new Date().toISOString();
         if (fresh._cloudPending.rev === intent.rev) {
           delete fresh._cloudPending;
-          fresh.updatedAt = ack.updated_at;
+          delete fresh._cloudUnconfirmed;
+          if (ack.updated_at) fresh.updatedAt = ack.updated_at;
+          // A database trigger can reject self-publication or VIP changes.
+          // Reflect the confirmed columns, not the locally requested status.
+          if (collectionKey === "profiles") {
+            if (ack.status) fresh.status = ack.status === "published" ? "approved" : ack.status;
+            if (typeof ack.is_vip === "boolean") { fresh.vip = ack.is_vip; fresh.isVip = ack.is_vip; }
+            if (typeof ack.featured === "boolean") fresh.featured = ack.featured;
+            if (ack.vip_until !== undefined) fresh.vipUntil = ack.vip_until;
+            if (ack.rating != null) fresh.rating = Number(ack.rating);
+            if (ack.reviews_count != null) fresh.reviewsCount = Number(ack.reviews_count);
+          }
         } else {
           // Keep the newer edit, now based on the confirmed server version.
           fresh._cloudPending = Object.assign({}, fresh._cloudPending, {
@@ -2987,26 +3067,17 @@
   // Возвращает { ok: true } (включая «облако выключено» — локальная модель)
   // или { ok: false, status, error } — UI обязан показать ошибку, а не успех.
   async function cloudUpsertItem(collectionKey, item) {
-    if (!CLOUD_STATE.enabled) return { ok: true, skipped: "cloud-disabled" };
-    const table = CLOUD_TABLES[collectionKey];
-    if (!table) return { ok: true, skipped: "no-table" };
-    if (!item || !item.id) return { ok: false, status: 0, error: "нет идентификатора записи" };
-    try {
-      const row = toRow(collectionKey, item, getDb());
-      const result = await cloudFetch(table + "?on_conflict=local_id", {
-        method: "POST",
-        headers: Object.assign(cloudAuthHeaders(), { Prefer: "resolution=merge-duplicates,return=minimal" }),
-        body: JSON.stringify(row)
-      });
-      if (result.ok) {
-        rememberCloudId(collectionKey, item.id, row.id);
-        return { ok: true };
-      }
-      const msg = (result.body && (result.body.message || result.body.msg || result.body.hint)) || ("HTTP " + result.status);
-      return { ok: false, status: result.status, error: msg };
-    } catch (error) {
-      return { ok: false, status: 0, error: String((error && error.message) || error) };
+    const identity = cloudWriteIdentity();
+    if (!CLOUD_STATE.enabled || !CLOUD_TABLES[collectionKey] || !identity || !item || !item.id) {
+      return { ok: false, error: "Облачная запись недоступна. Данные сохранены локально." };
     }
+    await syncAllToCloud();
+    if (!sameCloudWriteIdentity(identity)) return { ok: false, error: "Сессия изменилась." };
+    const saved = (getDb()[collectionKey] || []).find(function(entry) { return entry.id === item.id; });
+    if (saved && !saved._cloudPending && !saved._cloudUnconfirmed && saved._cloudVersion && saved._cloudVersion.uid === identity.uid && saved._cloudSyncedBy === identity.uid) {
+      return { ok: true, status: saved.status };
+    }
+    return { ok: false, error: "Сервер не подтвердил сохранение. Локальные данные сохранены." };
   }
 
   function scheduleCloudSync() {
@@ -3093,13 +3164,22 @@
     if (!Array.isArray(local)) return false;
     let changed = false;
     rows.forEach(function (row) {
-      if (!row || !row.local_id) return;
-      rememberCloudId(collectionKey, row.local_id, row.id);
-      const index = local.findIndex(function (item) { return item.id === row.local_id; });
+      const localId = cloudLocalId(collectionKey, row);
+      if (!row || !localId) return;
+      rememberCloudId(collectionKey, localId, row.id);
+      const index = local.findIndex(function (item) { return item.id === localId; });
       const remoteTime = new Date(row.updated_at || row.created_at || 0).getTime();
       const incoming = fromRow(collectionKey, row);
-      if (identity && pull.pullUid === identity.uid && row.id && row.updated_at) {
-        incoming._cloudVersion = { uid: identity.uid, id: row.id, version: row.updated_at };
+      const ownProfile = collectionKey === "profiles" && identity &&
+        pull.pullUid === identity.uid && row.id === identity.uid && row.user_id === identity.uid;
+      if (ownProfile) {
+        const artist = (db.artists || []).find(function(a) { return a.authUserId === identity.uid; });
+        incoming.authUserId = identity.uid;
+        if (artist) incoming.artistId = artist.id;
+      }
+      const version = cloudVersion(collectionKey, row);
+      if (identity && pull.pullUid === identity.uid && version) {
+        incoming._cloudVersion = { uid: identity.uid, id: row.id, version: version };
       }
       if (index === -1) {
         local.push(incoming);
@@ -3108,9 +3188,9 @@
         const current = local[index];
         // Preserve pending local edits. Their expected server version is
         // checked before PATCH, so conflicts cannot overwrite newer data.
-        if (current._cloudPending) return;
+        if (current._cloudPending || current._cloudUnconfirmed) return;
         const localTime = new Date(current.updatedAt || current.createdAt || 0).getTime();
-        if (remoteTime > localTime) {
+        if (ownProfile || remoteTime > localTime || (incoming._cloudVersion && incoming._cloudVersion.version.indexOf("snapshot:") === 0 && (!current._cloudVersion || current._cloudVersion.version !== incoming._cloudVersion.version))) {
           local[index] = incoming;
           changed = true;
         } else if (incoming._cloudVersion && remoteTime === localTime &&
@@ -3163,6 +3243,19 @@
           }
         }).catch(function () {});
       }));
+      // The public catalog deliberately has no private columns or version.
+      // Retrieve only the verified account's own full profile.
+      const identity = cloudWriteIdentity();
+      if (identity) {
+        const own = await cloudFetch("palanart_profiles?id=eq." + encodeURIComponent(identity.uid) + "&select=*", {
+          method: "GET", headers: cloudWriteHeaders(identity)
+        });
+        if (sameCloudWriteIdentity(identity) && own.ok && Array.isArray(own.body)) {
+          const db = getDb();
+          const rows = own.body.filter(function(row) { return row.id === identity.uid && row.user_id === identity.uid && row.local_id; });
+          if (mergeCloudRows(db, "profiles", { rows: rows, pullUid: identity.uid, complete: false })) saveDb(db, true);
+        }
+      }
       syncAllToCloud().catch(function () {});
     }
     return CLOUD_STATE;

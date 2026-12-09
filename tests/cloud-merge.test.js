@@ -211,7 +211,7 @@ function row(localId, id, updatedAt) {
     { id: "d1", name: "d1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }
   ];
   tableResponses["palanart_deals"] = (cursor) => ({
-    ok: true, status: 200, json: async () => [row("dX", "id-dX", "2026-01-09T00:00:00Z")]
+    ok: true, status: 200, json: async () => [{ id: "id-dX", data: { id: "dX" }, updated_at: "2026-01-09T00:00:00Z", created_at: "2026-01-01T00:00:00Z" }]
   });
   let pull9 = await M.pullCollectionFromCloud("deals");
   check("T9 pull несёт pullUid сессии на момент запроса", pull9.pullUid === "user-A", "pullUid=" + pull9.pullUid);

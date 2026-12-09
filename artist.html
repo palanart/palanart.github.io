@@ -1732,7 +1732,7 @@
       MarketplaceStore.cloudUpsertItem("profiles", result.profile).then(function (res) {
         const mode = MarketplaceStore.getSettings().moderationMode || "auto";
         if (res.ok) {
-          showArtistMessage(mode === "auto" ? "Профиль сохранен и опубликован." : "Профиль сохранен и отправлен на модерацию.", "success");
+          showArtistMessage(res.status === "approved" ? "Профиль сохранен и опубликован." : "Профиль сохранен. Статус: " + (res.status === "pending" ? "на модерации" : (res.status || "проверяется сервером")) + ".", "success");
         } else {
           showArtistMessage("Профиль сохранен на этом устройстве, но не дошел до сервера (" + (res.error || res.status) + "). Попробуйте сохранить ещё раз.", "error");
         }

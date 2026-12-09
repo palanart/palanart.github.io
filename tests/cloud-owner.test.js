@@ -39,23 +39,41 @@ function fixture() {
         return response(key&&remote.has(key)?[remote.get(key)]:[]);
       }
       const payload=JSON.parse(init.body);
+      const noVersion=["palanart_reviews","palanart_notifications"].includes(table);
+      if(table==="palanart_deals"){assert.ok(!("local_id" in payload));assert.ok(!(u.searchParams.get("select")||"").split(",").includes("local_id"));}
+      if(noVersion){assert.ok(!("updated_at" in payload));assert.ok(!(u.searchParams.get("select")||"").split(",").includes("updated_at"));}
       const write={url,method:init.method,headers:init.headers,payload};
       writes.push(write);
       const override=onWrite?await onWrite(write):undefined;
       if(override!==undefined)return response(override.body,override.status);
       let row;
       if(init.method==="POST"){
-        const newId="cloud-"+payload.local_id;
+        const newId="cloud-"+(payload.local_id || payload.data.id);
         if(remote.has(table+":"+newId))return response({code:"23505"},409);
-        row={...payload,id:newId,updated_at:payload.updated_at||VERSION};
+        row={...payload,id:newId};
+        if(!noVersion)row.updated_at=payload.updated_at||VERSION;
         remote.set(table+":"+newId,row);
       }else if(init.method==="PATCH"){
         const old=remote.get(key);
         if(!old||(version&&version!=="eq."+old.updated_at)||
           (u.searchParams.get("local_id")==="is.null"&&old.local_id!==null))return response([]);
-        row={...old,...payload,updated_at:payload.updated_at||new Date().toISOString()};
+        if(noVersion){
+          for(const [k,v] of u.searchParams){
+            if(k==="id"||k==="select")continue;
+            const oldValue=old[k];
+            const serialized=typeof oldValue==="object"?JSON.stringify(oldValue):String(oldValue);
+            if(v==="is.null"?oldValue!==null:v!=="eq."+serialized)return response([]);
+          }
+        }
+        row={...old,...payload};
+        if(!noVersion)row.updated_at=payload.updated_at||new Date().toISOString();
         remote.set(key,row);
       }else throw Error("Unexpected method "+init.method);
+      if(table==="palanart_profiles") {
+        return response([{id:row.id,local_id:row.local_id,updated_at:row.updated_at,status:row.status==="published"?"pending":row.status,is_vip:false,featured:false}]);
+      }
+      if(noVersion)return response([row]);
+      if(table==="palanart_deals")return response([{id:row.id,data:row.data,updated_at:row.updated_at}]);
       return response([{id:row.id,local_id:row.local_id,updated_at:row.updated_at}]);
     }
   };
@@ -79,7 +97,7 @@ function fixture() {
   function setRemote(collection,row){remote.set(tables[collection]+":"+row.id,row);}
   function load(collection,row){setRemote(collection,row);const d=M.getDb();M.mergeCloudRows(d,collection,{rows:[row],complete:true,pullUid:uid});M.testSaveDb(d,true);}
   function removeRemote(collection,id){remote.delete(tables[collection]+":"+id);}
-  function ids(){return writes.map(w=>w.payload.local_id);}
+  function ids(){return writes.map(w=>w.payload.local_id || (w.payload.data && w.payload.data.id));}
   function item(collection,id){return M.getDb()[collection].find(x=>x.id===id);}
   return {M,storage,writes,reads,put,edit,setRemote,load,removeRemote,ids,item,session,setAdmin:v=>admin=v,setOnWrite:v=>onWrite=v};
 }
@@ -212,5 +230,65 @@ function lead(id="l1",owner=A,version=VERSION) {
   assert.ok(t.M.getCloudState().lastError.includes("write-unconfirmed"));
   console.log("PASS 21: API schema rejection is not reported as a successful write");
 
-  console.log("CLOUD OWNER/WRITE: 21 scenarios PASSED");
+  t=fixture();
+  t.put("deals",[{id:"da",profileId:"pa",leadId:"lb",clientUserId:"ub",status:"quoted",agreedAmount:12000}]);
+  await t.M.syncCollectionToCloud("deals");
+  assert.equal(t.writes[0].payload.status,"active");assert.equal(t.writes[0].payload.amount,12000);
+  assert.equal(t.writes[0].payload.local_id,undefined);
+  assert.equal(t.item("deals","da")._cloudPending,undefined);
+  t.edit("deals","da",{status:"done"});await t.M.syncCollectionToCloud("deals");
+  assert.equal(t.writes[1].method,"PATCH");assert.equal(t.writes[1].payload.status,"completed");
+  console.log("PASS 22: actual deal columns, status mapping and data.id ACK/PATCH");
+
+  t=fixture();
+  t.put("notifications",[{id:"n1",targetType:"user",targetId:"ua",message:"test",read:false,createdAt:VERSION}]);
+  await t.M.syncCollectionToCloud("notifications");
+  assert.equal(t.writes[0].payload.updated_at,undefined);
+  assert.equal(t.item("notifications","n1")._cloudPending,undefined);
+  t.edit("notifications","n1",{read:true});await t.M.syncCollectionToCloud("notifications");
+  assert.equal(t.writes[1].method,"PATCH");assert.equal(t.writes[1].payload.read,true);
+  assert.ok(t.writes[1].url.includes("read=eq.false"));
+  assert.ok(!t.writes[1].url.includes("message=") && !t.writes[1].url.includes("data="));
+  assert.deepEqual(t.writes[1].payload,{read:true});
+  console.log("PASS 23: notifications without updated_at, conditional PATCH");
+
+  t=fixture();
+  t.put("reviews",[{id:"r1",userId:"ua",profileId:"pb",rating:5,text:"test",createdAt:VERSION}]);
+  await t.M.syncCollectionToCloud("reviews");
+  assert.equal(t.writes[0].payload.updated_at,undefined);
+  assert.equal(t.item("reviews","r1")._cloudPending,undefined);
+  t.edit("reviews","r1",{text:"changed"});await t.M.syncCollectionToCloud("reviews");
+  assert.equal(t.writes[1].method,"PATCH");assert.equal(t.writes[1].payload.text,"changed");
+  assert.ok(t.writes[1].url.includes("data=eq."));
+  console.log("PASS 24: reviews without updated_at, snapshot version guarded PATCH");
+
+  t=fixture();t.load("deals",{id:"cloud-d",data:{id:"d",status:"booked",profileId:"pa"},profile_id:A,customer_user_id:B,status:"active",amount:123,created_at:VERSION,updated_at:VERSION});
+  assert.equal(t.item("deals","d").status,"booked");assert.equal(t.item("deals","d").agreedAmount,123);
+  console.log("PASS 25: deal pull resolves data.id without local_id and preserves booking phase");
+
+  t=fixture();
+  const created2=t.M.createLead({userId:"ua",profileId:"pb",customerName:"Customer"});
+  const saved2=await t.M.cloudUpsertItem("leads",created2);
+  assert.ok(saved2.ok);assert.equal(t.writes.length,1);
+  assert.ok(!t.writes[0].url.includes("on_conflict"));
+  t.setOnWrite(async w=>({status:200,body:[]}));
+  const failed=t.M.createLead({userId:"ua",profileId:"pb",customerName:"Other"});
+  assert.equal((await t.M.cloudUpsertItem("leads",failed)).ok,false);
+  console.log("PASS 26: explicit form writes share queue and require confirmation");
+
+  t=fixture();t.put("profiles",[{id:"pb",artistId:"ab",name:"B"}],true);
+  const ownForm=t.M.createOrUpdateArtistProfile("aa",{name:"Moderated",city:"Moscow",categories:["host"]});
+  const formAck=await t.M.cloudUpsertItem("profiles",ownForm.profile);
+  assert.ok(formAck.ok);assert.equal(formAck.status,"pending");
+  assert.equal(t.item("profiles",ownForm.profile.id).status,"pending");
+  console.log("PASS 27: form uses actual server moderation status");
+
+  t=fixture();
+  t.setRemote("profiles",{id:A,user_id:A,local_id:"own-on-other-device",status:"pending",name:"Remote artist",updated_at:VERSION,created_at:VERSION,data:{id:"own-on-other-device",artistId:"old-device",name:"Remote artist"}});
+  await t.M.initCloudSync();
+  assert.equal(t.item("profiles","own-on-other-device").artistId,"aa");
+  assert.equal(t.item("profiles","own-on-other-device")._cloudVersion.uid,A);
+  console.log("PASS 28: own private profile and version recovered from actual table");
+
+  console.log("CLOUD OWNER/WRITE: 28 scenarios PASSED");
 })().catch(err=>{console.error(err);process.exitCode=1;});
