@@ -109,6 +109,11 @@
       throw checked.error || new Error("Invalid session");
     }
     syncUser(role, checked.data.user);
+    // The verified account, not the pre-login page load, initializes private data.
+    if (window.MarketplaceStore && typeof window.MarketplaceStore.initCloudSync === "function") {
+      try { await window.MarketplaceStore.initCloudSync(); } catch (syncError) { /* login remains valid; local data is preserved */ }
+      if (generation !== authGeneration) return null;
+    }
     return response.data.session;
   }
   function notifyError(error) { if (activeOptions.onError) activeOptions.onError(errorMessage(error)); }

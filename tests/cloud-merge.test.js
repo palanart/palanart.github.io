@@ -52,6 +52,8 @@ function pageOf(rows, cursor) {
   return filtered.slice(0, 1000);
 }
 
+store["palan_marketplace_session_v3"] = JSON.stringify({type:"user",id:"uA",authUserId:"user-A"});
+store["sb-mock-auth-token"] = JSON.stringify({access_token:"test-token-A",user:{id:"user-A"}});
 const src = fs.readFileSync(path.join(__dirname, "..", "marketplace-core.js"), "utf8");
 eval(src);
 const M = global.MarketplaceStore;
@@ -225,6 +227,26 @@ function row(localId, id, updatedAt) {
   store[SESSION_KEY] = JSON.stringify({ type: "user", id: "uA", authUserId: "user-A" });
   M.mergeCloudRows(db, "deals", pull9);
   check("T9 контроль: при совпадении сессии ответ сливается", db.deals.some(x => x.id === "dX"));
+
+  // A refresh can change the SDK token while the app uid stays the same.
+  store["sb-mock-auth-token"] = JSON.stringify({access_token:"test-token-A",user:{id:"user-A"}});
+  tableResponses["palanart_leads"] = (cursor) => {
+    if (cursor) store["sb-mock-auth-token"] = JSON.stringify({access_token:"test-token-refreshed",user:{id:"user-A"}});
+    return {ok:true,status:200,json:async()=>pageOf(big,cursor)};
+  };
+  const tokenPull = await M.pullCollectionFromCloud("leads");
+  check("T11 same-account SDK token change aborts full pull", tokenPull.rows === null && tokenPull.complete === false);
+
+  tableResponses["palanart_leads"] = () => ({ok:true,status:200,json:async()=>[row("d1","id-d1")]});
+  const oldPull = await M.pullCollectionFromCloud("leads");
+  M.clearExternalSession();
+  const relogin = M.ensureExternalUserAccount({authUserId:"user-A",email:"account-a@example.test",name:"A"});
+  check("T12 same-account relogin fixture", relogin.ok);
+  check("T12 pre-logout response cannot merge after same uid relogin", M.mergeCloudRows(db,"leads",oldPull) === false);
+
+  tableResponses["palanart_leads"] = () => ({ok:true,status:200,json:async()=>[row("dup","id-dup"),row("dup","id-dup")]});
+  const duplicate = await M.pullCollectionFromCloud("leads");
+  check("T13 duplicate cursor response discarded", duplicate.rows === null && duplicate.complete === false);
 
   console.log("\nИТОГО Зад.2: " + passed + " passed, " + failed + " failed");
   process.exit(failed ? 1 : 0);

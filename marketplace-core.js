@@ -2,6 +2,7 @@
   const DB_KEY = "palan_marketplace_db_v7";
   const LEGACY_DB_KEYS = ["palan_marketplace_db_v2"];
   const SESSION_KEY = "palan_marketplace_session_v3";
+  var CLOUD_SESSION_EPOCH = 0;
 
   // Категории по утверждённому списку проекта (ТЗ, блок IV) + существующие категории,
   // которые уже используются в опубликованных карточках (согласованные условия сохраняются).
@@ -594,11 +595,20 @@
   }
 
   function setSession(session) {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    const next = JSON.stringify(session);
+    if (localStorage.getItem(SESSION_KEY) !== next) CLOUD_SESSION_EPOCH++;
+    localStorage.setItem(SESSION_KEY, next);
   }
 
   function clearSession() {
+    CLOUD_SESSION_EPOCH++;
     localStorage.removeItem(SESSION_KEY);
+  }
+
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("storage", function(event) {
+      if (event.key === null || event.key === SESSION_KEY || event.key === authTokenKey()) CLOUD_SESSION_EPOCH++;
+    });
   }
 
   function getCurrentUser() {
@@ -2693,12 +2703,12 @@
     const bridge = window.PalanartAuthBridge;
     if (!uid || !sdk || !sdk.user || sdk.user.id !== uid ||
         !bridge || !bridge.isAuthenticated(uid)) return null;
-    return { uid: uid, token: sdk.access_token };
+    return { uid: uid, token: sdk.access_token, epoch: CLOUD_SESSION_EPOCH };
   }
 
   function sameCloudWriteIdentity(identity) {
     const now = cloudWriteIdentity();
-    return !!(now && now.uid === identity.uid && now.token === identity.token);
+    return !!(now && identity && now.uid === identity.uid && now.token === identity.token && now.epoch === identity.epoch);
   }
 
   // This is an INSERT/UPSERT gate, not a general UPDATE permission check.
@@ -2898,8 +2908,13 @@
   // inaccessible/deleted record, never a reason to INSERT again.
   var CLOUD_WRITES_IN_FLIGHT = new Set();
 
-  async function syncCollectionToCloud(collectionKey) {
-    if (!CLOUD_STATE.enabled) return;
+  async function syncCollectionToCloud(collectionKey, expectedIdentity) {
+    if (!expectedIdentity) {
+      const identity = cloudWriteIdentity();
+      if (!identity) return;
+      return enqueueCloudSync(function() { return syncCollectionToCloud(collectionKey, identity); });
+    }
+    if (!CLOUD_STATE.enabled || !sameCloudWriteIdentity(expectedIdentity)) return;
     const table = CLOUD_TABLES[collectionKey];
     const identity = cloudWriteIdentity();
     if (!table || !identity) return;
@@ -3044,22 +3059,44 @@
     }
   }
 
-  async function syncAllToCloud() {
-    if (!CLOUD_STATE.enabled) return;
+  // One queue for all background/explicit writes and initial pulls.
+  // Web Locks also serialize participating tabs on the same origin when available.
+  var CLOUD_SYNC_TAIL = Promise.resolve();
+  function enqueueCloudSync(job) {
+    const run = CLOUD_SYNC_TAIL.then(function() {
+      if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+        return navigator.locks.request("palanart-cloud-sync", { mode: "exclusive" }, job);
+      }
+      return job();
+    });
+    CLOUD_SYNC_TAIL = run.catch(function() { CLOUD_STATE.lastError = "sync-job-failed"; });
+    return run;
+  }
+
+  function syncAllToCloud() {
+    const identity = cloudWriteIdentity();
+    if (!identity) return Promise.resolve();
+    return enqueueCloudSync(function() { return runCloudPush(identity); });
+  }
+
+  async function runCloudPush(identity) {
+    if (!CLOUD_STATE.enabled || !sameCloudWriteIdentity(identity)) return;
     // П.6 ревизия: появились локальные данные в pending-разделах, а проба ещё
     // не делалась — пробуем сейчас (момент появления данных), чтобы сразу
     // запушить в облако, если таблицы уже созданы.
     if (!CLOUD_STATE.pendingEnabled && !CLOUD_STATE.pendingChecked && hasLocalPendingData()) {
       await ensurePendingTables();
     }
+    if (!sameCloudWriteIdentity(identity)) return;
     // П.6: динамический порядок — базовые коллекции + pending (если миграция 2.4 применена).
     var order = CLOUD_PUSH_ORDER.slice();
     if (CLOUD_STATE.pendingEnabled) {
       for (var i = 0; i < CLOUD_PUSH_ORDER_PENDING.length; i++) order.push(CLOUD_PUSH_ORDER_PENDING[i]);
     }
     for (var j = 0; j < order.length; j++) {
-      await syncCollectionToCloud(order[j]).catch(function () {});
-      if (!CLOUD_STATE.enabled) break;
+      if (!sameCloudWriteIdentity(identity)) break;
+      await syncCollectionToCloud(order[j], identity).catch(function () { CLOUD_STATE.lastError = "sync-error:" + order[j]; });
+      if (!CLOUD_STATE.enabled || !sameCloudWriteIdentity(identity)) break;
     }
   }
 
@@ -3081,10 +3118,13 @@
   }
 
   function scheduleCloudSync() {
-    if (CLOUD_STATE.ready === false) return;
     if (CLOUD_SYNC_DEBOUNCE) clearTimeout(CLOUD_SYNC_DEBOUNCE);
+    CLOUD_SYNC_DEBOUNCE = null;
+    const identity = cloudWriteIdentity();
+    if (CLOUD_STATE.ready === false || !identity) return;
     CLOUD_SYNC_DEBOUNCE = setTimeout(function () {
-      syncAllToCloud().catch(function () {});
+      CLOUD_SYNC_DEBOUNCE = null;
+      if (sameCloudWriteIdentity(identity)) syncAllToCloud().catch(function () {});
     }, 1500);
   }
 
@@ -3093,6 +3133,27 @@
   // только опубликованные карточки, без phone/email. Прямая таблица
   // доступна владельцу/админу (свои данные), анониму — только view.
   var CLOUD_PULL_TABLES = { profiles: "palanart_profiles_public" };
+  var CLOUD_PUBLIC_PULL = { profiles: true, ads: true, boardPosts: true, reviews: true };
+
+  function cloudReadContext() {
+    const sdk = readStoredSession();
+    const identity = cloudWriteIdentity();
+    return { uid: currentAuthUid(), token: sdk ? sdk.access_token : null,
+      verified: !!identity, epoch: CLOUD_SESSION_EPOCH };
+  }
+
+  function sameCloudReadContext(context) {
+    const now = cloudReadContext();
+    return !!context && now.uid === context.uid && now.token === context.token &&
+      now.epoch === context.epoch && now.verified === context.verified;
+  }
+
+  function cloudReadHeaders(context) {
+    const headers = cloudAuthHeaders();
+    if (context.verified && context.token) headers.Authorization = "Bearer " + context.token;
+    else delete headers.Authorization;
+    return headers;
+  }
   // Зад.2 / Зад.2.1.2: вычитываем ВСЕ страницы (1000/стр., до 10 страниц = 10k строк)
   // КУРСОРНОЙ пагинацией по уникальному id (order=id.asc + id=gt.<курсор>),
   // а не offset-пагинацией: при записи/удалении строк между страницами offset
@@ -3104,39 +3165,35 @@
   //   rows === []    — облако пустое (все записи удалены) — легитимный результат
   //   complete === true — увидели всю таблицу (последняя страница < 1000),
   //                      можно удалять устаревшие локальные записи
-  async function pullCollectionFromCloud(collectionKey) {
-    // uid сессии на момент НАЧАЛА запроса: если во время запроса аккаунт
-    // сменился, mergeCloudRows отклонит весь ответ (pullUid !== живая сессия).
-    const pullUid = currentAuthUid();
-    if (!CLOUD_STATE.enabled) return { rows: null, complete: false, pullUid: pullUid };
+  async function pullCollectionFromCloud(collectionKey, expectedContext) {
+    const context = expectedContext || cloudReadContext();
+    function result(rows, complete) {
+      return { rows: rows, complete: complete, pullUid: context.uid, readContext: context };
+    }
+    if (!CLOUD_STATE.enabled || !sameCloudReadContext(context)) return result(null, false);
+    if (!context.verified && !CLOUD_PUBLIC_PULL[collectionKey]) return result(null, false);
     const table = CLOUD_PULL_TABLES[collectionKey] || CLOUD_TABLES[collectionKey];
-    if (!table) return { rows: null, complete: false, pullUid: pullUid };
+    if (!table) return result(null, false);
     const PAGE = 1000;
     const MAX_PAGES = 10;
     const all = [];
-    let cursor = null; // id последней строки предыдущей страницы
+    let cursor = null;
     for (let page = 0; page < MAX_PAGES; page++) {
-      // Контроль неизменности авторизованной сессии на КАЖДОЙ странице:
-      // до запроса — аккаунт не сменился между страницами;
-      // после запроса — аккаунт не сменился ВО ВРЕМЯ запроса страницы.
-      // При смене — abort (rows=null), чтобы строки чужой сессии не
-      // попали в кеш текущей.
-      if (currentAuthUid() !== pullUid) return { rows: null, complete: false, pullUid: pullUid };
+      if (!sameCloudReadContext(context)) return result(null, false);
       let query = table + "?select=*&order=id.asc&limit=" + PAGE;
       if (cursor) query += "&id=gt." + encodeURIComponent(cursor);
-      const result = await cloudFetch(query);
-      if (currentAuthUid() !== pullUid) return { rows: null, complete: false, pullUid: pullUid };
-      if (!result.ok) return { rows: null, complete: false, pullUid: pullUid };
-      const batch = Array.isArray(result.body) ? result.body : null;
-      if (!batch) return { rows: null, complete: false, pullUid: pullUid };
-      all.push.apply(all, batch);
-      if (batch.length < PAGE) return { rows: all, complete: true, pullUid: pullUid };
-      const last = batch[batch.length - 1];
-      if (!last || !last.id) return { rows: all, complete: false, pullUid: pullUid };
-      cursor = String(last.id);
+      const response = await cloudFetch(query, { method: "GET", headers: cloudReadHeaders(context) });
+      if (!sameCloudReadContext(context) || !response.ok || !Array.isArray(response.body)) return result(null, false);
+      const batch = response.body;
+      for (const row of batch) {
+        // Do not accept a broken cursor or duplicate/out-of-order page.
+        if (!row || !row.id || (cursor !== null && String(row.id) <= cursor)) return result(null, false);
+        cursor = String(row.id);
+        all.push(row);
+      }
+      if (batch.length < PAGE) return result(all, true);
     }
-    // Достигли лимита страниц — список может быть неполным, устаревшие не удаляем
-    return { rows: all, complete: false, pullUid: pullUid };
+    return result(all, false);
   }
 
   // Зад.2: слияние облачных строк в локальный кеш.
@@ -3157,6 +3214,7 @@
     // отклоняем его целиком. (pull без pullUid — внешние/тестовые вызовы —
     // проверяются как раньше.)
     if (pull.pullUid !== undefined && pull.pullUid !== currentAuthUid()) return false;
+    if (pull.readContext && !sameCloudReadContext(pull.readContext)) return false;
     const rows = pull.rows;
     if (!Array.isArray(rows)) return false;
     const identity = cloudWriteIdentity();
@@ -3209,7 +3267,21 @@
     return changed;
   }
 
-  async function initCloudSync() {
+  var CLOUD_INIT_JOB = null;
+  function initCloudSync() {
+    const context = cloudReadContext();
+    // Repeated page/auth callbacks for the same session share one initialization.
+    if (CLOUD_INIT_JOB && sameCloudReadContext(CLOUD_INIT_JOB.context)) return CLOUD_INIT_JOB.promise;
+    const job = { context: context, promise: null };
+    job.promise = enqueueCloudSync(function() { return runCloudInit(context); }).finally(function() {
+      if (CLOUD_INIT_JOB === job) CLOUD_INIT_JOB = null;
+    });
+    CLOUD_INIT_JOB = job;
+    return job.promise;
+  }
+
+  async function runCloudInit(context) {
+    if (!sameCloudReadContext(context)) return CLOUD_STATE;
     const cfg = cloudConfig();
     if (!cfg.url || !cfg.key) {
       CLOUD_STATE.ready = false;
@@ -3218,7 +3290,8 @@
     }
     CLOUD_STATE.ready = true;
     CLOUD_STATE.enabled = true;
-    const probe = await cloudFetch("palanart_profiles?select=id&limit=1");
+    const probe = await cloudFetch("palanart_profiles?select=id&limit=1", { method: "GET", headers: cloudReadHeaders(context) });
+    if (!sameCloudReadContext(context)) return CLOUD_STATE;
     if (probe.status === 404 || (probe.body && probe.body.code === "PGRST205")) {
       CLOUD_STATE.enabled = false;
       CLOUD_STATE.lastError = "tables-missing";
@@ -3234,15 +3307,17 @@
       }
       // Сначала pull (заполняем кеш + id-маппинг), затем push локальных изменений.
       // Фиксируем текущий аккаунт для защиты при смене пользователя (Зад.2).
-      CLOUD_STATE.currentUserId = currentAuthUid();
+      if (!sameCloudReadContext(context)) return CLOUD_STATE;
+      CLOUD_STATE.currentUserId = context.uid;
       await Promise.all(Object.keys(CLOUD_TABLES).map(function (collectionKey) {
-        return pullCollectionFromCloud(collectionKey).then(function (pull) {
+        return pullCollectionFromCloud(collectionKey, context).then(function (pull) {
           const db = getDb();
           if (mergeCloudRows(db, collectionKey, pull)) {
             saveDb(db, true);
           }
         }).catch(function () {});
       }));
+      if (!sameCloudReadContext(context)) return CLOUD_STATE;
       // The public catalog deliberately has no private columns or version.
       // Retrieve only the verified account's own full profile.
       const identity = cloudWriteIdentity();
@@ -3256,7 +3331,7 @@
           if (mergeCloudRows(db, "profiles", { rows: rows, pullUid: identity.uid, complete: false })) saveDb(db, true);
         }
       }
-      syncAllToCloud().catch(function () {});
+      if (identity && sameCloudReadContext(context) && sameCloudWriteIdentity(identity)) await runCloudPush(identity);
     }
     return CLOUD_STATE;
   }

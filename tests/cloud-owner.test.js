@@ -290,5 +290,46 @@ function lead(id="l1",owner=A,version=VERSION) {
   assert.equal(t.item("profiles","own-on-other-device")._cloudVersion.uid,A);
   console.log("PASS 28: own private profile and version recovered from actual table");
 
-  console.log("CLOUD OWNER/WRITE: 28 scenarios PASSED");
+  t=fixture();
+  const lead1=t.M.createLead({userId:"ua",profileId:"pb",customerName:"Parallel"});
+  let entered, release;
+  const start=new Promise(resolve=>entered=resolve), gate=new Promise(resolve=>release=resolve);
+  t.setOnWrite(async w=>{entered();await gate;});
+  const firstSave=t.M.cloudUpsertItem("leads",lead1);
+  await start;
+  const secondSave=t.M.cloudUpsertItem("leads",lead1);
+  const background=t.M.syncCollectionToCloud("leads");
+  const initA=t.M.initCloudSync(), initB=t.M.initCloudSync();
+  assert.equal(initA,initB,"same-session initialization must be coalesced");
+  await Promise.resolve();
+  assert.equal(t.writes.length,1,"only the first job may write while it is in flight");
+  release();
+  const results=await Promise.all([firstSave,secondSave,background,initA,initB]);
+  assert.ok(results[0].ok&&results[1].ok);
+  assert.equal(t.writes.length,1,"queued jobs must not repeat confirmed insert");
+  console.log("PASS 29: simultaneous form, background and init jobs serialize; one INSERT");
+
+  t=fixture();
+  const lead2=t.M.createLead({userId:"ua",profileId:"pb",customerName:"First account"});
+  let entered2, release2;
+  const start2=new Promise(resolve=>entered2=resolve), gate2=new Promise(resolve=>release2=resolve);
+  t.setOnWrite(async w=>{entered2();await gate2;});
+  const saving=t.M.cloudUpsertItem("leads",lead2);
+  await start2;
+  t.M.createLead({userId:"ua",profileId:"pb",customerName:"Queued old account"});
+  const queued=t.M.syncCollectionToCloud("leads");
+  t.session(B);
+  release2();await Promise.all([saving,queued]);
+  assert.equal(t.writes.length,1,"queued previous-session job must not write under new account");
+  assert.equal(t.item("leads",lead2.id)._cloudSyncedBy,undefined);
+  console.log("PASS 30: queued previous-account job is cancelled after switch");
+
+  t=fixture();t.session(A,null);
+  const privatePull=await t.M.pullCollectionFromCloud("leads");
+  assert.equal(privatePull.rows,null);assert.equal(t.reads.length,0);
+  const publicPull=await t.M.pullCollectionFromCloud("profiles");
+  assert.ok(Array.isArray(publicPull.rows));assert.equal(t.reads[0].headers.Authorization,undefined);
+  console.log("PASS 31: unverified session cannot pull private records; public catalog still works");
+
+  console.log("CLOUD OWNER/WRITE: 31 scenarios PASSED");
 })().catch(err=>{console.error(err);process.exitCode=1;});
