@@ -3,8 +3,41 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="base-uri 'none'; form-action 'none'; object-src 'none'; connect-src https://oimwiyncaxffcijqtmzf.supabase.co">
+  <meta name="referrer" content="no-referrer">
   <title>Кабинет партнёра | Palanart</title>
   <link rel="stylesheet" href="marketplace.css">
+  <style>
+    #partner-mode [hidden], #partner-auth-view[hidden], #partner-dashboard-view [hidden] { display:none !important }
+    #partner-mode .partner-status { margin:0; padding:8px 0 }
+    #partner-mode { border:1px solid var(--line); padding:14px 18px; border-radius:16px; background:var(--panel) }
+    #partner-auth-view input, #partner-dashboard-view input { min-width:0; max-width:100% }
+    #partner-dashboard-view .table-row > div { min-width:0; overflow-wrap:anywhere }
+    #partner-dashboard-view .table-row { align-items:center }
+    .partner-note { font-size:.92rem; line-height:1.5; color:var(--muted); margin:8px 0 18px }
+    .partner-note strong { color:var(--text) }
+    #partner-login-form { grid-column: auto }
+    #partner-auth-view form, .partner-access { display: grid; gap: 16px; min-width: 0 }
+    #partner-auth-view h2, #partner-auth-view p, #partner-auth-view .eyebrow { margin: 0 }
+    #partner-auth-view .form-grid { row-gap: 16px }
+    #partner-auth-view .primary-btn { justify-self: start }
+    #partner-message:empty { display: none }
+    #partner-mode { display: flex; gap: 12px; align-items:center; justify-content:space-between; flex-wrap:wrap; margin:16px 0 }
+    #partner-mode p { flex:1 1 260px; margin:0 }
+    #partner-auth-view [hidden], #partner-search-form[hidden], #partner-roster-form[hidden] { display:none }
+    #partner-auth-view .partner-account-links:not([hidden]) { display:flex; flex-wrap:wrap; gap:10px 20px }
+    #partner-auth-view a { color:var(--accent); text-decoration:underline; text-underline-offset:3px }
+    #partner-setup-note { display:grid; gap:16px; align-content:start }
+    #partner-setup-note button { justify-self:start }
+    #partner-search-form { margin:0 0 12px; display:grid; gap:12px; grid-template-columns:minmax(0,1fr) auto; align-items:end }
+    #partner-search-form button { margin:0 }
+    #partner-search-status { grid-column:1/-1; margin:0; overflow-wrap:anywhere }
+    #partner-roster-form select { width:100%; min-width:0; text-overflow:ellipsis }
+    @media (max-width:520px) { #partner-search-form { grid-template-columns:100% } }
+    #partner-message { scroll-margin-block-start: 96px; overflow-wrap: anywhere }
+    #partner-dashboard-view, #partner-auth-view { scroll-margin-block-start: 96px }
+    [aria-busy="true"] button:disabled { cursor: wait; opacity: 0.65 }
+  </style>
 </head>
 <body class="page-partner">
   <div class="music-atmosphere" aria-hidden="true">
@@ -47,14 +80,18 @@
   </header>
 
   <main class="shell section service-shell">
-    <div id="partner-message"></div>
+    <div id="partner-mode" class="message info">
+      <p id="partner-sync-status" class="partner-status" role="status" aria-live="polite">Подключение к PALANART…</p>
+    </div>
+    <div id="partner-message" role="status" aria-live="polite" aria-atomic="true"></div>
+    <noscript><div class="message warning">Для входа и регистрации включите JavaScript. Данные не отправлены.</div></noscript>
 
     <section class="page-masthead portal-tone-partner" data-scene="partner">
       <div class="page-masthead-grid">
         <div class="page-masthead-copy">
           <div class="highlight">Партнёрский кабинет</div>
-          <h2>Подборки исполнителей, релизы, финансы и обращения в одном рабочем пространстве</h2>
-          <p>Кабинет помогает агентствам, площадкам и организаторам вести своих исполнителей, фиксировать заявки и держать документы рядом с реальными карточками Palanart.</p>
+          <h2>Исполнители и релизы вашей команды</h2>
+          <p>Выбирайте артистов из каталога и планируйте релизы. Войдите в тот же аккаунт PALANART на другом устройстве, чтобы продолжить работу.</p>
           <div class="page-masthead-actions">
             <a class="primary-btn" href="index.html#catalog">Открыть каталог</a>
             <a class="ghost-btn" href="zayavka.html">Создать заявку</a>
@@ -65,68 +102,62 @@
           <article class="masthead-people-card masthead-people-card--partner">
             <img src="assets/partner-release-desk-scene.png" alt="Партнёрская команда Palanart">
             <div class="masthead-people-copy">
-              <div class="eyebrow">Рабочий контур</div>
-              <h3>Карточки, статусы и документы собраны в одном кабинете</h3>
-              <p>Без черновых обещаний: кабинет показывает только то, что уже есть в данных платформы.</p>
+              <div class="eyebrow">Планы и документы</div>
+              <h3>Ваша подборка видна только вам</h3>
+              <p>Добавление артиста не меняет его карточку и не отправляет приглашение.</p>
             </div>
           </article>
           <div class="page-rail-card">
             <span>Подбор</span>
-            <strong>Привязывайте зарегистрированных исполнителей к партнёрскому аккаунту.</strong>
+            <strong>Находите исполнителей по имени или названию группы.</strong>
           </div>
           <div class="page-rail-card">
             <span>Документы</span>
-            <strong>Отчёты, выплаты и обращения остаются в истории кабинета.</strong>
+            <strong>Ведите историю релизов и сохраняйте отчёты.</strong>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="partner-auth-view" class="split auth-onboarding" data-scene="hero">
-      <div class="service-panel auth-welcome-card">
-        <div class="eyebrow">Вход для партнёра</div>
-        <h1>Создайте партнёрский аккаунт или войдите в существующий</h1>
-        <p class="muted">После входа откроются подборки исполнителей, релизы, финансовые отчёты, студийные запросы и обращения в поддержку.</p>
-        <div class="auth-benefits">
-          <div class="auth-benefit-card">
-            <strong>Подборки исполнителей</strong>
-            <span class="muted">Привязка артистов из реальной базы аккаунтов.</span>
+    <section id="partner-auth-view" hidden class="split auth-onboarding" data-scene="hero">
+      <div class="partner-access">
+        <section id="partner-setup-note" class="service-panel" hidden>
+          <div class="eyebrow">Первый вход</div>
+          <h2>Почта подтверждена</h2>
+          <p>Кабинета партнёра ещё нет. Укажите компанию и нажмите «Создать кабинет». В течение 5 минут повторно вводить пароль не нужно.</p>
+          <button class="ghost-btn" type="button" id="partner-setup-cancel">Выйти и сменить аккаунт</button>
+        </section>
+        <form id="partner-login-form" class="service-panel auth-login-card" method="post">
+          <div class="eyebrow">Вход для партнёра</div>
+          <h2>Войти в кабинет</h2>
+          <p class="muted">Войдите с подтверждённой почтой PALANART.</p>
+          <div class="form-grid one">
+            <label>E-mail<input name="email" type="email" maxlength="254" autocomplete="username" required></label>
+            <label>Пароль<input name="password" type="password" autocomplete="current-password" required disabled></label>
+            </div>
+          <button class="primary-btn" type="submit" disabled>Войти</button>
+          <div id="partner-account-help" class="partner-account-links" hidden>
+            <a href="https://palanart.ru/user.html#register-form" target="_blank" rel="noopener noreferrer">Создать аккаунт PALANART</a>
+            <a href="https://palanart.ru/user.html#login-form" target="_blank" rel="noopener noreferrer">Забыли пароль?</a>
           </div>
-          <div class="auth-benefit-card">
-            <strong>Финансовый раздел</strong>
-            <span class="muted">Отчёты, начисления и заявки на вывод без демо-данных.</span>
-          </div>
-          <div class="auth-benefit-card">
-            <strong>Студия и документы</strong>
-            <span class="muted">Бронирования, файлы и обращения рядом с рабочими задачами.</span>
-          </div>
-        </div>
+        </form>
+
       </div>
 
-      <form id="partner-register-form" class="service-panel auth-register-card">
+      <form id="partner-register-form" class="service-panel auth-register-card" method="post">
         <div class="eyebrow">Регистрация</div>
-        <h2>Новый партнёр</h2>
+        <h2>Первое подключение</h2>
         <div class="form-grid">
           <label>Компания<input name="companyName" type="text" autocomplete="organization" required></label>
           <label>Контактное лицо<input name="contactName" type="text" autocomplete="name"></label>
-          <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
+          <label>E-mail<input name="email" type="email" maxlength="254" autocomplete="email" required></label>
           <label>Телефон<input name="phone" type="tel" autocomplete="tel"></label>
           <label>Город<input name="city" type="text" list="partner-city-options" placeholder="Например, Чебоксары"></label>
           <label>Сайт<input name="website" type="url" placeholder="https://"></label>
           <label>Telegram<input name="telegram" type="text" placeholder="@username"></label>
-          <label>Пароль<input name="password" type="password" autocomplete="new-password" required></label>
+          <label id="partner-new-password">Пароль<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required disabled><small>От 12 до 256 символов</small></label>
         </div>
-        <button class="primary-btn" type="submit">Создать кабинет</button>
-      </form>
-
-      <form id="partner-login-form" class="service-panel auth-login-card">
-        <div class="eyebrow">Вход</div>
-        <h2>Уже есть кабинет</h2>
-        <div class="form-grid one">
-          <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
-          <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
-        </div>
-        <button class="primary-btn" type="submit">Войти</button>
+        <button class="primary-btn" type="submit" disabled>Создать кабинет</button>
       </form>
     </section>
 
@@ -140,6 +171,7 @@
           </div>
           <button id="logout-partner" class="ghost-btn" type="button">Выйти</button>
         </div>
+        <p class="partner-note"><strong>Личные записи.</strong> Создание релиза, отчёта или черновика не меняет публичные карточки. Кабинет не переводит деньги, не бронирует студию и не отправляет обращения.</p>
         <div id="partner-kpis" class="stats-grid"></div>
         <nav class="portal-nav">
           <a href="#partner-roster-panel">Исполнители</a>
@@ -158,6 +190,13 @@
               <p class="muted">Здесь отображаются только зарегистрированные аккаунты исполнителей.</p>
             </div>
           </div>
+          <form id="partner-search-form" hidden>
+            <label>Поиск по каталогу PALANART
+              <input type="search" name="query" maxlength="80" placeholder="Имя или название группы" autocomplete="off">
+            </label>
+            <button class="ghost-btn" type="submit">Найти</button>
+            <p class="muted" id="partner-search-status" role="status" aria-live="polite"></p>
+          </form>
           <form id="partner-roster-form" class="form-grid one">
             <label>Добавить исполнителя
               <select name="artistId" id="partner-roster-select"></select>
@@ -221,20 +260,20 @@
             <label>Период<input name="periodLabel" type="text" placeholder="Например, август 2026" required></label>
             <label>Всего начислено<input name="grossAmount" type="number" min="0" step="100" required></label>
             <label>К выплате<input name="netAmount" type="number" min="0" step="100" required></label>
-            <label>Валюта<input name="currency" type="text" value="RUB" required></label>
-            <label>Ссылка на файл<input name="statementUrl" type="url" placeholder="https://"></label>
-            <button class="primary-btn" type="submit">Опубликовать отчёт</button>
+            <label>Валюта<input name="currency" type="text" value="RUB" minlength="3" maxlength="3" pattern="[A-Za-z]{3}" required></label>
+            <label>Ссылка на файл<input name="statementUrl" type="url" placeholder="https://" pattern="https?://.+"></label>
+            <button class="primary-btn" type="submit">Сохранить отчёт</button>
           </form>
           <div id="partner-reports" class="table-list" style="margin-top:14px;"></div>
         </div>
 
         <div class="panel">
-          <h3>Выплаты и журнал</h3>
+          <h3>Учёт выплат и журнал</h3>
           <form id="partner-payout-form" class="form-grid one">
-            <label>Сумма вывода<input name="amount" type="number" min="1" step="100" required></label>
-            <label>Валюта<input name="currency" type="text" value="RUB" required></label>
-            <label>Комментарий<textarea name="note" placeholder="Куда вывести и что сверить"></textarea></label>
-            <button class="primary-btn" type="submit">Создать заявку</button>
+            <label>Сумма для учёта<input name="amount" type="number" min="1" step="100" required></label>
+            <label>Валюта<input name="currency" type="text" value="RUB" minlength="3" maxlength="3" pattern="[A-Za-z]{3}" required></label>
+            <label>Комментарий<textarea name="note" placeholder="Назначение без платёжных реквизитов"></textarea></label>
+            <button class="primary-btn" type="submit">Сохранить в журнале</button>
           </form>
           <div id="partner-payouts" class="table-list" style="margin-top:14px;"></div>
           <div id="partner-ledger" class="table-list" style="margin-top:14px;"></div>
@@ -246,14 +285,14 @@
           <div class="section-head compact">
             <div>
               <h3>Студия</h3>
-              <p class="muted">Запрашивайте доступные сервисы студии из текущего каталога Palanart.</p>
+              <p class="muted">Выберите тип работы для личного плана. Дату и цену нужно согласовать со студией отдельно.</p>
             </div>
           </div>
           <div id="partner-studio-services" class="table-list"></div>
         </div>
 
         <div class="panel">
-          <h3>Мои бронирования</h3>
+          <h3>Планы посещений</h3>
           <div id="partner-studio-bookings" class="table-list"></div>
         </div>
       </div>
@@ -265,7 +304,7 @@
         </div>
 
         <div class="panel">
-          <h3>Обращение в поддержку</h3>
+          <h3>Черновик обращения</h3>
           <form id="partner-ticket-form" class="form-grid one">
             <label>Тема<input name="subject" type="text" required></label>
             <label>Раздел
@@ -284,7 +323,7 @@
               </select>
             </label>
             <label>Сообщение<textarea name="message" required></textarea></label>
-            <button class="primary-btn" type="submit">Отправить</button>
+            <button class="primary-btn" type="submit">Сохранить черновик</button>
           </form>
           <div id="partner-tickets" class="table-list" style="margin-top:14px;"></div>
         </div>
@@ -294,11 +333,12 @@
 
   <datalist id="partner-city-options"></datalist>
 
-  <script src="notify-email.js?v=20261201a"></script>
-  <script src="notify-telegram.js?v=20261202a"></script>
-  <script src="marketplace-core.js"></script>
+  <script>window.__palanartPartnerPage = true;</script>
+  <script src="vendor/supabase-2.117.1.js"></script>
+  <script src="auth-config.js"></script>
+  <script src="partner-cloud/sync-e10e7998b224.js"></script>
+  <script src="partner-cloud/store-65263cd9ac95.js"></script>
   <script>window.__palanartChrome = true;</script>
-  <script src="site-common.js?v=20261202b"></script>
   <script src="visual-motion.js"></script>
   <script>
     (function () {
@@ -323,11 +363,22 @@
       const releaseTypeMap = { single: "Сингл", ep: "EP", album: "Альбом" };
 
       function escapeHtml(value) {
-        return String(value || "")
+        return String(value ?? "")
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function documentLink(url, label) {
+        try {
+          const parsed = new URL(url);
+          if (["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password) {
+            return '<a class="ghost-btn" href="' + escapeHtml(parsed.href) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(label) + '</a>';
+          }
+        } catch { /* Missing or malformed document link. */ }
+        return '<span class="muted">Без файла</span>';
       }
 
       function statusLabel(status) {
@@ -342,8 +393,18 @@
         return Number(value || 0).toLocaleString("ru-RU") + " " + currencyLabel(currency);
       }
 
-      function showPartnerMessage(text, type) {
-        byId("partner-message").innerHTML = text ? '<div class="message ' + escapeHtml(type || "") + '">' + escapeHtml(text) + '</div>' : "";
+      function showPartnerMessage(text, type, anchor) {
+        const region = byId("partner-message");
+        region.replaceChildren();
+        if (!text) return;
+        if (anchor) anchor.before(region);
+        const notice = document.createElement("div");
+        notice.className = "message " + type;
+        notice.textContent = text;
+        region.append(notice);
+        if (type === "error" || anchor === dashboard || anchor === authView) {
+          region.scrollIntoView({ block: "nearest" });
+        }
       }
 
       function fillCityOptions() {
@@ -355,7 +416,8 @@
 
       function setupTheme() {
         const key = "palan_theme_mode";
-        const saved = localStorage.getItem(key) || "dark";
+        let saved = "dark";
+        try { saved = localStorage.getItem(key) || "dark"; } catch {}
         const button = byId("theme-toggle");
         document.body.setAttribute("data-theme", saved);
         function sync() {
@@ -364,7 +426,7 @@
         button.addEventListener("click", function () {
           const next = (document.body.getAttribute("data-theme") || "dark") === "dark" ? "light" : "dark";
           document.body.setAttribute("data-theme", next);
-          localStorage.setItem(key, next);
+          try { localStorage.setItem(key, next); } catch {}
           sync();
         });
         sync();
@@ -406,18 +468,31 @@
 
       function artistLabel(artist) {
         const profile = profileForArtist(artist.id);
-        return artist.name + (profile && profile.city ? " · " + profile.city : "");
+        const city = profile?.city || artist.city;
+        return artist.name + (city ? " · " + city : "");
       }
 
-      function fillArtistSelects(partner) {
-        const linked = linkedArtists(partner);
+      function fillRosterOptions(linked) {
         const linkedIds = linked.map(function (artist) { return artist.id; });
-        const available = allArtists().filter(function (artist) { return linkedIds.indexOf(artist.id) === -1; });
+        const available = cloud ? MarketplaceStore.partnerSearchResults()
+          : allArtists().filter(artist=>!linkedIds.includes(artist.id));
+        byId("partner-roster-form").hidden = cloud && !available.length;
         byId("partner-roster-select").innerHTML = available.length
           ? '<option value="">Выберите исполнителя</option>' + available.map(function (artist) {
               return '<option value="' + escapeHtml(artist.id) + '">' + escapeHtml(artistLabel(artist)) + '</option>';
             }).join("")
           : '<option value="">Нет доступных исполнителей</option>';
+        if (cloud) {
+          byId("partner-search-status").textContent = !directorySearched ? "Оставьте поле пустым, чтобы увидеть первые 20 исполнителей."
+            : directoryMore ? "Показаны первые 20 карточек. Уточните имя для поиска."
+            : !available.length ? "Новых исполнителей по этому запросу нет. Попробуйте другое имя."
+            : "Можно добавить в подборку " + available.length + ".";
+        }
+      }
+
+      function fillArtistSelects(partner) {
+        const linked = linkedArtists(partner);
+        fillRosterOptions(linked);
         byId("partner-release-artist").innerHTML = '<option value="">Без привязки к исполнителю</option>' + linked.map(function (artist) {
           return '<option value="' + escapeHtml(artist.id) + '">' + escapeHtml(artistLabel(artist)) + '</option>';
         }).join("");
@@ -457,8 +532,8 @@
         const rows = [
           {
             title: artists.length ? "Подборка собрана" : "Добавьте исполнителя",
-            meta: artists.length ? artists.length + " в работе" : "Нужен аккаунт исполнителя",
-            text: artists.length ? "Можно создавать релизы и отчёты по выбранным исполнителям." : "Исполнитель должен быть зарегистрирован в кабинете исполнителя."
+            meta: artists.length ? artists.length + " в работе" : "Открытый каталог",
+            text: artists.length ? "Можно создавать релизы и отчёты по выбранным исполнителям." : "Найдите артиста и добавьте его в подборку."
           },
           {
             title: releases.length ? "Релизы в работе" : "Релизов пока нет",
@@ -466,9 +541,9 @@
             text: releases.length ? "Статусы релизов обновляются вручную из кабинета." : "Создайте первый релиз, если у партнёра есть материал в работе."
           },
           {
-            title: pendingPayouts ? "Есть выплаты на проверке" : "Финансы без срочных задач",
+            title: pendingPayouts ? "Черновики выплат" : "Финансы без срочных задач",
             meta: pendingPayouts ? pendingPayouts + " ожидает" : reports.length + " отчётов",
-            text: pendingPayouts ? "Заявки уйдут в админку для подтверждения." : "Новые начисления появятся после публикации отчётов."
+            text: pendingPayouts ? "Заявки сохранены только в этом кабинете." : "Здесь видны суммы из ваших отчётов."
           }
         ];
         byId("partner-focus-list").innerHTML = rows.map(function (row) {
@@ -480,11 +555,12 @@
         const artists = linkedArtists(partner);
         byId("partner-roster-list").innerHTML = artists.length ? artists.map(function (artist) {
           const profile = profileForArtist(artist.id);
-          const releases = MarketplaceStore.getReleasesForArtist(artist.id).length;
-          const reports = MarketplaceStore.getRoyaltyReportsForArtist(artist.id).length;
-          const balance = MarketplaceStore.getBalanceForArtist(artist.id);
-          const profileLink = profile ? '<a class="ghost-btn" href="index.html?profile=' + escapeHtml(profile.id) + '#catalog">Карточка</a>' : '<span class="muted">Карточка не создана</span>';
-          return '<div class="table-row"><div><strong>' + escapeHtml(artist.name) + '</strong><div class="muted">' + escapeHtml(artist.email) + (profile && profile.city ? " · " + escapeHtml(profile.city) : "") + '</div></div><div>' + releases + ' релизов</div><div>' + reports + ' отчётов</div><div>' + formatMoney(balance, "RUB") + '</div><div>' + profileLink + '</div><div><button class="ghost-btn" type="button" onclick="unlinkPartnerArtist(\'' + escapeHtml(artist.id) + '\')">Убрать</button></div></div>';
+          const releases = MarketplaceStore.getReleasesForPartner(partner.id).filter(r => r.artistId === artist.id).length;
+          const reports = MarketplaceStore.getRoyaltyReportsForPartner(partner.id).filter(r => r.artistId === artist.id).length;
+          const balance = MarketplaceStore.getLedgerEntriesForPartner(partner.id).filter(r => r.artistId === artist.id)
+            .reduce((total, row) => total + (row.type === "debit" ? -1 : 1) * Number(row.amount || 0), 0);
+          const profileLink = profile ? '<a class="ghost-btn" href="index.html?profile=' + encodeURIComponent(profile.id) + '#catalog">Карточка</a>' : '';
+          return '<div class="table-row"><div><strong>' + escapeHtml(artist.name) + '</strong><div class="muted">' + escapeHtml(profile?.city || artist.city || "") + '</div></div><div>' + releases + ' релизов</div><div>' + reports + ' отчётов</div><div>' + formatMoney(balance, "RUB") + '</div><div>' + profileLink + '</div><div><button class="ghost-btn" type="button" data-action="unlink" data-id="' + escapeHtml(artist.id) + '">Убрать</button></div></div>';
         }).join("") : '<div class="empty">Пока нет привязанных исполнителей. Добавьте зарегистрированного исполнителя из списка выше.</div>';
       }
 
@@ -492,7 +568,7 @@
         const releases = MarketplaceStore.getReleasesForPartner(partner.id);
         byId("partner-releases").innerHTML = releases.length ? releases.map(function (release) {
           const artist = artistById(release.artistId);
-          return '<div class="table-row"><div><strong>' + escapeHtml(release.title) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : "Без исполнителя") + (release.genre ? " · " + escapeHtml(release.genre) : "") + '</div></div><div>' + escapeHtml(releaseTypeMap[release.type] || release.type) + '</div><div>' + escapeHtml(release.releaseDate || "Без даты") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(release.status)) + '</span></div><div><button class="ghost-btn" type="button" onclick="advancePartnerReleaseStatus(\'' + escapeHtml(release.id) + '\')">След. статус</button></div></div>';
+          return '<div class="table-row"><div><strong>' + escapeHtml(release.title) + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : "Без исполнителя") + (release.genre ? " · " + escapeHtml(release.genre) : "") + '</div></div><div>' + escapeHtml(releaseTypeMap[release.type] || release.type) + '</div><div>' + escapeHtml(release.releaseDate || "Без даты") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(release.status)) + '</span></div><div><button class="ghost-btn" type="button" data-action="advance" data-id="' + escapeHtml(release.id) + '">След. статус</button></div></div>';
         }).join("") : '<div class="empty">Релизов пока нет.</div>';
 
         byId("partner-release-timeline").innerHTML = releases.length ? releases.slice(0, 4).map(function (release) {
@@ -519,16 +595,16 @@
 
         byId("partner-reports").innerHTML = reports.length ? reports.map(function (report) {
           const artist = artistById(report.artistId);
-          const file = report.statementUrl ? '<a class="ghost-btn" href="' + escapeHtml(report.statementUrl) + '" target="_blank" rel="noopener">Файл</a>' : '<span class="muted">Без файла</span>';
-          return '<div class="table-row"><div><strong>' + escapeHtml(report.periodLabel || "Период") + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : "Исполнитель не выбран") + '</div></div><div>' + formatMoney(report.grossAmount, report.currency) + '</div><div>' + formatMoney(report.netAmount, report.currency) + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(report.status)) + '</span></div><div>' + file + '</div></div>';
+          const file = documentLink(report.statementUrl, "Файл");
+          return '<div class="table-row"><div><strong>' + escapeHtml(report.periodLabel || "Период") + '</strong><div class="muted">' + escapeHtml(artist ? artist.name : "Исполнитель не выбран") + '</div></div><div>' + escapeHtml(formatMoney(report.grossAmount, report.currency)) + '</div><div>' + escapeHtml(formatMoney(report.netAmount, report.currency)) + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(report.status)) + '</span></div><div>' + file + '</div></div>';
         }).join("") : '<div class="empty">Финансовых отчётов пока нет.</div>';
 
         byId("partner-payouts").innerHTML = payouts.length ? payouts.map(function (request) {
-          return '<div class="table-row"><div><strong>' + formatMoney(request.amount, request.currency) + '</strong><div class="muted">' + escapeHtml(request.note || "Без комментария") + '</div></div><div><span class="badge accent">' + escapeHtml(statusLabel(request.status)) + '</span></div></div>';
+          return '<div class="table-row"><div><strong>' + escapeHtml(formatMoney(request.amount, request.currency)) + '</strong><div class="muted">' + escapeHtml(request.note || "Без комментария") + '</div></div><div><span class="badge accent">' + escapeHtml(statusLabel(request.status)) + '</span></div></div>';
         }).join("") : '<div class="empty">Заявок на вывод пока нет.</div>';
 
         byId("partner-ledger").innerHTML = ledger.length ? ledger.slice(0, 8).map(function (entry) {
-          return '<div class="table-row"><div><strong>' + escapeHtml(statusLabel(entry.type)) + '</strong><div class="muted">' + escapeHtml(entry.note || entry.source || "Операция") + '</div></div><div>' + formatMoney(entry.amount, entry.currency) + '</div></div>';
+          return '<div class="table-row"><div><strong>' + escapeHtml(statusLabel(entry.type)) + '</strong><div class="muted">' + escapeHtml(entry.note || entry.source || "Операция") + '</div></div><div>' + escapeHtml(formatMoney(entry.amount, entry.currency)) + '</div></div>';
         }).join("") : '<div class="empty">Журнал начислений пуст.</div>';
       }
 
@@ -536,20 +612,20 @@
         const services = MarketplaceStore.getStudioServices();
         const bookings = MarketplaceStore.getStudioBookingsForCustomer(partner.id);
         byId("partner-studio-services").innerHTML = services.length ? services.map(function (service) {
-          return '<div class="table-row"><div><strong>' + escapeHtml(service.name) + '</strong><div class="muted">' + escapeHtml(service.description || "") + '</div></div><div>' + escapeHtml(service.duration || "По запросу") + '</div><div>' + formatMoney(service.priceFrom, "RUB") + '</div><div><button class="primary-btn" type="button" onclick="bookPartnerStudio(\'' + escapeHtml(service.id) + '\')">Запросить</button></div></div>';
+          return '<div class="table-row"><div><strong>' + escapeHtml(service.name) + '</strong><div class="muted">' + escapeHtml(service.description || "") + '</div></div><div>' + escapeHtml(service.duration || "По запросу") + '</div><div>' + "Личный план" + '</div><div><button class="primary-btn" type="button" data-action="book" data-id="' + escapeHtml(service.id) + '">Добавить в планы</button></div></div>';
         }).join("") : '<div class="empty">Сервисы студии пока не добавлены.</div>';
 
         byId("partner-studio-bookings").innerHTML = bookings.length ? bookings.map(function (booking) {
           const service = services.find(function (item) { return item.id === booking.serviceId; });
           return '<div class="table-row"><div><strong>' + escapeHtml(service ? service.name : "Услуга студии") + '</strong><div class="muted">' + escapeHtml(booking.note || "") + '</div></div><div>' + escapeHtml(booking.date || "Дата не указана") + '</div><div><span class="badge gold">' + escapeHtml(statusLabel(booking.status)) + '</span></div></div>';
-        }).join("") : '<div class="empty">Бронирований пока нет.</div>';
+        }).join("") : '<div class="empty">У вас пока нет планов.</div>';
       }
 
       function renderSupport(partner) {
         const documents = MarketplaceStore.getDocumentsForOwner("partner", partner.id);
         const tickets = MarketplaceStore.getTicketsForOwner("partner", partner.id);
         byId("partner-documents").innerHTML = documents.length ? documents.map(function (documentItem) {
-          const action = documentItem.url ? '<a class="ghost-btn" href="' + escapeHtml(documentItem.url) + '" target="_blank" rel="noopener">Открыть</a>' : '<span class="muted">Без файла</span>';
+          const action = documentLink(documentItem.url, "Открыть");
           return '<div class="table-row"><div><strong>' + escapeHtml(documentItem.title) + '</strong><div class="muted">' + escapeHtml(documentItem.kind || "Документ") + '</div></div><div>' + escapeHtml(documentItem.summary || "Описание не добавлено.") + '</div><div><span class="badge accent">' + escapeHtml(statusLabel(documentItem.status || "published")) + '</span></div><div>' + action + '</div></div>';
         }).join("") : '<div class="empty">Документов пока нет. Они появятся после отчётов и заявок.</div>';
 
@@ -558,11 +634,60 @@
         }).join("") : '<div class="empty">Обращений пока нет.</div>';
       }
 
+      const authView = byId("partner-auth-view");
+      const dashboard = byId("partner-dashboard-view");
+      const signIn = byId("partner-login-form");
+      const signUp = byId("partner-register-form");
+      const cloud = !!window.PalanartPartnerSync?.enabled;
+      const syncStatus = byId("partner-sync-status");
+
+      const cloudPrompt = "Облачный кабинет · Войдите с подтверждённой почтой и паролем PALANART.";
+      function updateSyncStatus(online) {
+        if (!cloud) return;
+        syncStatus.textContent = !currentPartner() ? cloudPrompt : online && navigator.onLine
+          ? "Синхронизация PALANART · Проверено в " + new Date().toLocaleTimeString("ru-RU")
+          : "Синхронизация приостановлена. Пока нет связи с сервером, изменения не сохраняются.";
+      }
+      const unavailable = "Сервис партнёров недоступен. Проверьте подключение к серверу и повторите попытку.";
+      let busy = false;
+      let generation = 0;
+      let setupEmail = "", directorySearched = false, directoryMore = false;
+
+      function setFirstLogin(email="") {
+        setupEmail = email;
+        signIn.hidden = !!email;
+        byId("partner-setup-note").hidden = !email;
+        byId("partner-new-password").hidden = !!email;
+        signUp.elements.password.disabled = busy || !!email;
+        signUp.elements.email.readOnly = !!email;
+        if (email) {
+          signUp.elements.email.value = email;
+          signUp.elements.companyName.focus();
+        }
+      }
+
+      function clearAuth() {
+        if (cloud) setFirstLogin();
+        signIn.reset();
+        signUp.reset();
+      }
+
+      function hideCabinet() {
+        dashboard.style.display = "none";
+        directorySearched = directoryMore = false;
+        byId("partner-search-status").textContent = "";
+        dashboard.querySelectorAll("form").forEach(form => form.reset());
+        dashboard.querySelectorAll(".table-list, .stats-grid, .timeline-list, select[id], #partner-name, #partner-meta")
+          .forEach(node => node.replaceChildren());
+        authView.style.display = "grid";
+        updateSyncStatus(false);
+      }
+
       function renderPartnerCabinet() {
         const partner = currentPartner();
-        byId("partner-auth-view").style.display = partner ? "none" : "grid";
-        byId("partner-dashboard-view").style.display = partner ? "block" : "none";
-        if (!partner) return;
+        if (!partner) return hideCabinet();
+        authView.style.display = "none";
+        dashboard.style.display = "block";
         byId("partner-name").textContent = partner.companyName || "Партнёр Palanart";
         byId("partner-meta").textContent = [partner.contactName, partner.city, partner.email].filter(Boolean).join(" · ");
         fillArtistSelects(partner);
@@ -573,184 +698,268 @@
         renderFinance(partner);
         renderStudio(partner);
         renderSupport(partner);
+        updateSyncStatus(true);
       }
 
-      window.unlinkPartnerArtist = function (artistId) {
-        const partner = currentPartner();
-        if (!partner) return;
-        const result = MarketplaceStore.unlinkArtistFromPartner(partner.id, artistId);
-        showPartnerMessage(result.ok ? "Исполнитель убран из подборки." : result.message, result.ok ? "success" : "error");
-        renderPartnerCabinet();
-      };
+      // Keep one operation in flight per page. A change in a different tab
+      // invalidates any messages, forms and pending rendering for this account.
+      function setBusy(pending) {
+        busy = pending;
+        for (const section of [authView, dashboard]) {
+          section.setAttribute("aria-busy", String(pending));
+          section.inert = pending;
+          section.querySelectorAll("button").forEach(button => { button.disabled = pending; });
+        }
+        for (const form of [signIn, signUp]) {
+          form.elements.password.disabled = pending || (form===signUp && !!setupEmail);
+        }
+      }
 
-      window.advancePartnerReleaseStatus = function (releaseId) {
-        const chain = ["draft", "review", "scheduled", "distributed", "published"];
-        const release = MarketplaceStore.getDb().releases.find(function (item) { return item.id === releaseId; });
-        if (!release) return showPartnerMessage("Релиз не найден.", "error");
-        const index = Math.max(chain.indexOf(release.status), 0);
-        MarketplaceStore.updateReleaseStatus(releaseId, chain[(index + 1) % chain.length]);
-        showPartnerMessage("Статус релиза обновлён.", "success");
-        renderPartnerCabinet();
-      };
+      async function run(operation, complete) {
+        if (busy) return;
+        const token = generation;
+        setBusy(true);
+        showPartnerMessage("");
+        let result;
+        try {
+          result = await operation();
+        } catch {
+          result = { ok: false, message: unavailable };
+        } finally {
+          setBusy(false);
+        }
+        if (token === generation) complete(result);
+      }
 
-      window.bookPartnerStudio = function (serviceId) {
-        const partner = currentPartner();
-        const service = MarketplaceStore.getStudioServices().find(function (item) { return item.id === serviceId; });
-        if (!partner || !service) return showPartnerMessage("Не удалось создать запрос на студию.", "error");
-        MarketplaceStore.createStudioBooking({
-          serviceId: service.id,
-          customerType: "partner",
-          customerId: partner.id,
-          customerName: partner.companyName,
-          duration: service.duration || "",
-          status: "requested",
-          note: "Запрос партнёра: " + service.name
+      function submitCredentials(event) {
+        event.preventDefault();
+        if (busy) return;
+        const form = event.currentTarget;
+        const payload = Object.fromEntries(new FormData(form));
+        for (const input of authView.querySelectorAll('input[type="password"]')) input.value = "";
+        run(async function () {
+          try {
+            if (setupEmail) return await MarketplaceStore.finishPartnerSetup({...payload,email:setupEmail});
+            return form === signUp
+              ? await MarketplaceStore.registerPartnerAccount(payload)
+              : await MarketplaceStore.loginPartner(payload.email, payload.password);
+          } finally {
+            delete payload.password;
+          }
+        }, function (result) {
+          if (!result.ok) {
+            if (cloud && result.code === "setup") {
+              setFirstLogin(result.email);
+              return;
+            }
+            if (setupEmail) setFirstLogin();
+            showPartnerMessage(result.message || unavailable, "error", form.querySelector("button"));
+            form.elements.password.focus({preventScroll: true});
+            return;
+          }
+          clearAuth();
+          renderPartnerCabinet();
+          const status = form === signUp ? "Кабинет партнёра создан." : "Вы вошли в кабинет партнёра.";
+          showPartnerMessage(result.message || status, result.message ? "warning" : "success", dashboard);
         });
-        showPartnerMessage("Запрос в студию создан.", "success");
-        renderPartnerCabinet();
-      };
+      }
 
-      byId("partner-register-form").addEventListener("submit", function (event) {
-        event.preventDefault();
-        const payload = Object.fromEntries(new FormData(event.target).entries());
-        const result = MarketplaceStore.registerPartnerAccount(payload);
-        if (!result.ok) return showPartnerMessage(result.message, "error");
-        event.target.reset();
-        showPartnerMessage("Кабинет партнёра создан.", "success");
-        renderPartnerCabinet();
+      signIn.addEventListener("submit", submitCredentials);
+      signUp.addEventListener("submit", submitCredentials);
+      byId("partner-setup-cancel").addEventListener("click", ()=>{
+        run(()=>MarketplaceStore.logoutPartner(), result=>{
+          clearAuth();
+          hideCabinet();
+          if (!result.ok) showPartnerMessage(result.message || unavailable, "error", authView);
+          signIn.elements.email.focus();
+        });
       });
-
-      byId("partner-login-form").addEventListener("submit", function (event) {
-        event.preventDefault();
-        const payload = Object.fromEntries(new FormData(event.target).entries());
-        const result = MarketplaceStore.loginPartner(payload.email, payload.password);
-        if (!result.ok) return showPartnerMessage(result.message, "error");
-        event.target.reset();
-        showPartnerMessage("Вы вошли в кабинет партнёра.", "success");
-        renderPartnerCabinet();
+      window.addEventListener("palanart-partner-setup-expired",()=>{
+        if (!setupEmail) return;
+        clearAuth();
+        showPartnerMessage("Пять минут истекли. Для продолжения снова введите пароль.","info",signIn.querySelector("button"));
       });
-
       byId("logout-partner").addEventListener("click", function () {
-        MarketplaceStore.logout();
-        showPartnerMessage("Вы вышли из кабинета.", "success");
-        renderPartnerCabinet();
-      });
-
-      byId("partner-roster-form").addEventListener("submit", function (event) {
-        event.preventDefault();
-        const partner = currentPartner();
-        const payload = Object.fromEntries(new FormData(event.target).entries());
-        if (!partner || !payload.artistId) return showPartnerMessage("Выберите исполнителя.", "error");
-        const result = MarketplaceStore.linkArtistToPartner(partner.id, payload.artistId);
-        showPartnerMessage(result.ok ? "Исполнитель добавлен в подборку." : result.message, result.ok ? "success" : "error");
-        event.target.reset();
-        renderPartnerCabinet();
-      });
-
-      byId("partner-release-form").addEventListener("submit", function (event) {
-        event.preventDefault();
-        const partner = currentPartner();
-        if (!partner) return showPartnerMessage("Сначала войдите в кабинет партнёра.", "error");
-        const payload = Object.fromEntries(new FormData(event.target).entries());
-        MarketplaceStore.createRelease({
-          partnerId: partner.id,
-          artistId: payload.artistId || null,
-          title: payload.title,
-          type: payload.type,
-          genre: payload.genre,
-          releaseDate: payload.releaseDate,
-          language: payload.language,
-          trackCount: Number(payload.trackCount || 1),
-          description: payload.description,
-          status: "draft"
+        run(() => MarketplaceStore.logoutPartner(), function (result) {
+          clearAuth();
+          hideCabinet();
+          showPartnerMessage(result.ok ? "Вы вышли из кабинета." : result.message || unavailable, result.ok ? "success" : "error", authView);
         });
-        event.target.reset();
-        showPartnerMessage("Релиз добавлен.", "success");
-        renderPartnerCabinet();
       });
 
-      byId("partner-report-form").addEventListener("submit", function (event) {
-        event.preventDefault();
-        const partner = currentPartner();
-        if (!partner) return showPartnerMessage("Сначала войдите в кабинет партнёра.", "error");
-        const payload = Object.fromEntries(new FormData(event.target).entries());
-        if (!payload.artistId) return showPartnerMessage("Для отчёта выберите исполнителя из подборки.", "error");
-        MarketplaceStore.createRoyaltyReport({
-          partnerId: partner.id,
-          artistId: payload.artistId,
-          periodLabel: payload.periodLabel,
-          grossAmount: Number(payload.grossAmount || 0),
-          netAmount: Number(payload.netAmount || 0),
-          currency: payload.currency || "RUB",
-          statementUrl: payload.statementUrl,
-          status: "published"
+      function changeWorkspace(mutate, success, anchor, form) {
+        run(async function () {
+          const partner = currentPartner();
+          if (!partner) return {ok: false, message: "Сначала войдите в кабинет партнёра."};
+          const result = mutate(partner);
+          if (!result.ok) return result;
+          return await MarketplaceStore.savePartnerWorkspace();
+        }, function (result) {
+          if (result.ok && form) form.reset();
+          if (!currentPartner()) clearAuth();
+          renderPartnerCabinet();
+          if (!result.ok && result.code === "unavailable") updateSyncStatus(false);
+          showPartnerMessage(result.ok ? success : result.message || unavailable, result.ok ? "success" : "error",
+            currentPartner() ? anchor : authView);
         });
-        MarketplaceStore.createLedgerEntry({
-          partnerId: partner.id,
-          artistId: payload.artistId,
-          type: "credit",
-          amount: Number(payload.netAmount || 0),
-          currency: payload.currency || "RUB",
-          source: "report",
-          note: "Начисление по периоду " + payload.periodLabel
-        });
-        event.target.reset();
-        showPartnerMessage("Отчёт опубликован, начисление добавлено.", "success");
-        renderPartnerCabinet();
+      }
+
+      dashboard.addEventListener("click", function (event) {
+        const button = event.target.closest("button[data-action]");
+        if (!button || busy) return;
+        const {action, id} = button.dataset;
+        const anchor = button.closest(".table-list");
+        if (action === "unlink") {
+          changeWorkspace(partner => MarketplaceStore.unlinkArtistFromPartner(partner.id, id),
+            "Исполнитель убран из подборки.", anchor);
+        } else if (action === "advance") {
+          changeWorkspace(function (partner) {
+            const chain = ["draft", "review", "scheduled", "distributed", "published"];
+            const release = MarketplaceStore.getReleasesForPartner(partner.id).find(item => item.id === id);
+            if (!release) return {ok: false, message: "Релиз не найден."};
+            const index = Math.max(chain.indexOf(release.status), 0);
+            return MarketplaceStore.updateReleaseStatus(id, chain[(index + 1) % chain.length]);
+          }, "Статус релиза обновлён.", anchor);
+        } else if (action === "book") {
+          changeWorkspace(function (partner) {
+            const service = MarketplaceStore.getStudioServices().find(item => item.id === id);
+            if (!service) return {ok: false, message: "Не удалось создать запрос на студию."};
+            return MarketplaceStore.createStudioBooking({
+              serviceId: service.id, customerType: "partner", customerId: partner.id,
+              customerName: partner.companyName, duration: service.duration || "",
+              status: "requested", note: "План партнёра · " + service.name
+            });
+          }, "Запись добавлена в ваши планы.", anchor);
+        }
       });
 
-      byId("partner-payout-form").addEventListener("submit", function (event) {
+      function bindForm(id, success, mutate) {
+        const form = byId(id);
+        form.addEventListener("submit", function (event) {
+          event.preventDefault();
+          if (busy) return;
+          const payload = Object.fromEntries(new FormData(form));
+          changeWorkspace(partner => mutate(partner, payload), success, form.querySelector("button"), form);
+        });
+      }
+
+      byId("partner-search-form").addEventListener("submit",event=>{
         event.preventDefault();
-        const partner = currentPartner();
-        if (!partner) return showPartnerMessage("Сначала войдите в кабинет партнёра.", "error");
-        const payload = Object.fromEntries(new FormData(event.target).entries());
+        if (busy || !cloud || !currentPartner()) return;
+        const term = event.currentTarget.elements.query.value;
+        const message = byId("partner-search-status");
+        message.textContent = "Ищем исполнителей…";
+        run(()=>MarketplaceStore.searchPartnerArtists(term),result=>{
+          if (!currentPartner()) return hideCabinet();
+          directorySearched = result.ok;
+          directoryMore = result.more;
+          fillRosterOptions(linkedArtists(currentPartner()));
+          if (!result.ok) message.textContent=result.message || "Не удалось загрузить каталог. Повторите поиск.";
+        });
+      });
+      bindForm("partner-roster-form", "Исполнитель добавлен в подборку.", function (partner, payload) {
+        if (!payload.artistId) return {ok: false, message: "Выберите исполнителя."};
+        return MarketplaceStore.linkArtistToPartner(partner.id, payload.artistId);
+      });
+
+      bindForm("partner-release-form", "Релиз добавлен.", function (partner, payload) {
+        return MarketplaceStore.createRelease({
+          partnerId: partner.id, artistId: payload.artistId || null, title: payload.title, type: payload.type,
+          genre: payload.genre, releaseDate: payload.releaseDate, language: payload.language,
+          trackCount: Number(payload.trackCount || 1), description: payload.description, status: "draft"
+        });
+      });
+
+      bindForm("partner-report-form", "Отчёт сохранён. Запись добавлена в личный журнал.", function (partner, payload) {
+        if (!payload.artistId) return {ok: false, message: "Для отчёта выберите исполнителя из подборки."};
+        const report = MarketplaceStore.createRoyaltyReport({
+          partnerId: partner.id, artistId: payload.artistId, periodLabel: payload.periodLabel,
+          grossAmount: Number(payload.grossAmount || 0), netAmount: Number(payload.netAmount || 0),
+          currency: payload.currency || "RUB", statementUrl: payload.statementUrl, status: "published"
+        });
+        if (!report.ok) return report;
+        return MarketplaceStore.createLedgerEntry({
+          partnerId: partner.id, artistId: payload.artistId, type: "credit",
+          amount: Number(payload.netAmount || 0), currency: payload.currency || "RUB",
+          source: "report", note: "Начисление по периоду " + payload.periodLabel
+        });
+      });
+
+      bindForm("partner-payout-form", "Выплата записана в журнал. Деньги не переводились.", function (partner, payload) {
         const amount = Number(payload.amount || 0);
         const balance = MarketplaceStore.getBalanceForPartner(partner.id);
-        if (amount <= 0) return showPartnerMessage("Укажите сумму больше нуля.", "error");
-        if (amount > balance) return showPartnerMessage("Сумма вывода больше доступного баланса.", "error");
-        MarketplaceStore.createPayoutRequest({
-          partnerId: partner.id,
-          amount: amount,
-          currency: payload.currency || "RUB",
-          note: payload.note,
-          status: "pending"
+        if (!(amount > 0)) return {ok: false, message: "Укажите сумму больше нуля."};
+        if (amount > balance) return {ok: false, message: "Сумма вывода больше доступного баланса."};
+        const request = MarketplaceStore.createPayoutRequest({
+          partnerId: partner.id, amount, currency: payload.currency || "RUB", note: payload.note, status: "pending"
         });
-        MarketplaceStore.createLedgerEntry({
-          partnerId: partner.id,
-          type: "debit",
-          amount: amount,
-          currency: payload.currency || "RUB",
-          source: "payout",
-          note: "Заявка на вывод"
+        if (!request.ok) return request;
+        return MarketplaceStore.createLedgerEntry({
+          partnerId: partner.id, type: "debit", amount, currency: payload.currency || "RUB",
+          source: "payout", note: "Заявка на вывод"
         });
-        event.target.reset();
-        showPartnerMessage("Заявка на вывод создана.", "success");
-        renderPartnerCabinet();
       });
 
-      byId("partner-ticket-form").addEventListener("submit", function (event) {
-        event.preventDefault();
-        const partner = currentPartner();
-        if (!partner) return showPartnerMessage("Сначала войдите в кабинет партнёра.", "error");
-        const payload = Object.fromEntries(new FormData(event.target).entries());
-        MarketplaceStore.createTicket({
-          ownerType: "partner",
-          ownerId: partner.id,
-          subject: payload.subject,
-          category: payload.category,
-          priority: payload.priority,
-          message: payload.message,
-          status: "open"
+      bindForm("partner-ticket-form", "Черновик сохранён. В поддержку ничего не отправлено.", function (partner, payload) {
+        return MarketplaceStore.createTicket({
+          ownerType: "partner", ownerId: partner.id, subject: payload.subject, category: payload.category,
+          priority: payload.priority, message: payload.message, status: "open"
         });
-        event.target.reset();
-        showPartnerMessage("Обращение создано.", "success");
-        renderPartnerCabinet();
+      });
+
+      window.addEventListener("palanart-partner-sync", function ({detail}) {
+        if (!cloud || !currentPartner() || busy) return;
+        if (detail.updated) {
+          const selected = Array.from(dashboard.querySelectorAll("select[id]"), field=>[field,field.value]);
+          renderPartnerCabinet();
+          for (const [field,value] of selected)
+            if (Array.from(field.options).some(o=>o.value===value)) field.value=value;
+        }
+        updateSyncStatus(detail.ok);
+      });
+      window.addEventListener("offline", ()=>updateSyncStatus(false));
+      window.addEventListener("palanart-partner-change", function () {
+        generation++;
+        clearAuth();
+        hideCabinet();
+        showPartnerMessage("Сеанс изменился. Войдите снова.", "info", authView);
+      });
+      window.addEventListener("pagehide", function () {
+        generation++;
+        clearAuth();
+        hideCabinet();
+        showPartnerMessage("");
+      });
+      window.addEventListener("pageshow", function (event) {
+        if (event.persisted) location.reload();
       });
 
       setupTheme();
       setupMobileNav();
-      fillCityOptions();
-      renderPartnerCabinet();
+      if (!cloud || !window.MarketplaceStore?.restorePartnerSession) {
+        syncStatus.textContent="Не удалось подключить кабинет. Проверьте соединение и обновите страницу на palanart.ru.";
+        setBusy(true);
+        return;
+      }
+      authView.hidden=false;
+      if (cloud) {
+        syncStatus.textContent=cloudPrompt;
+        byId("partner-search-form").hidden=false;
+        byId("partner-account-help").hidden=false;
+        byId("partner-roster-panel").querySelector("p.muted").textContent="Найдите исполнителя по имени или названию группы. В кабинете сохранится только выбранная карточка.";
+        signIn.querySelector("p.muted").textContent="Введите почту и пароль PALANART. При первом входе укажите компанию. Во время работы кабинет проверяет обновления каждые 90 секунд.";
+        signUp.querySelector(".eyebrow").textContent="Первое подключение";
+        signUp.querySelector("h2").textContent="Создать облачный кабинет";
+        signUp.querySelector("small").textContent="Используйте пароль от PALANART. Сначала подтвердите почту при регистрации.";
+        signUp.elements.password.removeAttribute("minlength");
+        signUp.elements.password.autocomplete="current-password";
+        signUp.elements.email.autocomplete="username";
+      }
+      run(() => MarketplaceStore.restorePartnerSession(), function (result) {
+        if (result.ok || result.code === "unauthorized") fillCityOptions();
+        renderPartnerCabinet();
+        if (!result.ok && result.code !== "unauthorized") showPartnerMessage(result.message || unavailable, "error", authView);
+      });
     })();
   </script>
 </body>
